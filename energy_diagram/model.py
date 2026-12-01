@@ -422,6 +422,36 @@ class Diagram:
             text = f"({text})"
         return text
 
+    def table(self) -> list[list[str]]:
+        """Every level's value, then every compound, as rows for a spreadsheet.
+
+        Numbers are plain (ASCII minus, the diagram's decimals), so they
+        paste as numbers; a level that cannot be worked out is left blank.
+        """
+        style = self.style
+        quantity = f"{style.quantity} ({style.display_unit})"
+        rows = [["Pathway", "Label", "Type", "Energy", quantity]]
+        values = self.values()
+        for p_index, pathway in enumerate(self.pathways):
+            for i, level in enumerate(pathway.levels):
+                value = values[p_index][i]
+                rows.append(
+                    [
+                        pathway.name,
+                        level.label,
+                        "TS" if level.kind == KIND_TS else "Min",
+                        level.energy,
+                        "" if value is None else f"{value:.{style.decimals}f}",
+                    ]
+                )
+        if self.compounds:
+            rows.append([])
+            rows.append(["Compound", "Energy (Eh)", "Source"])
+            for compound in self.compounds:
+                energy = "" if compound.energy is None else f"{compound.energy:.10f}"
+                rows.append([compound.name, energy, compound.source])
+        return rows
+
     def next_color(self) -> str:
         used = {p.color.lower() for p in self.pathways}
         for color in DEFAULT_COLORS:

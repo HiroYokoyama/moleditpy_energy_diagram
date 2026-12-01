@@ -274,3 +274,31 @@ def test_side_margin():
     d = diagram(0, 1)
     d.style.x_margin = 1.25
     assert model.layout(d).x_range == (-0.3 - 1.25, 1.3 + 1.25)
+
+
+def test_the_table_lists_levels_then_compounds():
+    d = model.Diagram()
+    d.compounds = [model.Compound("cat", -1.0, "cat.out"), model.Compound("x", None)]
+    d.pathways[0].name = "A"
+    d.pathways[0].levels = [
+        model.Level("R", "cat"),
+        model.Level("TS", "cat + 0.016", kind=model.KIND_TS),
+        model.Level("bad", "nope"),
+    ]
+    d.style.input_unit = "Hartree"
+    rows = d.table()
+    assert rows[0] == ["Pathway", "Label", "Type", "Energy", "ΔG (kcal/mol)"]
+    assert rows[1] == ["A", "R", "Min", "cat", "0.0"]
+    assert rows[2] == ["A", "TS", "TS", "cat + 0.016", "10.0"]
+    assert rows[3][-1] == ""
+    assert rows[4] == []
+    assert rows[5] == ["Compound", "Energy (Eh)", "Source"]
+    assert rows[6] == ["cat", "-1.0000000000", "cat.out"]
+    assert rows[7] == ["x", "", ""]
+
+
+def test_negative_table_values_use_an_ascii_minus():
+    d = model.Diagram()
+    d.pathways[0].levels = [model.Level("R", "0"), model.Level("P", "-12.34")]
+    assert d.table()[2][-1] == "-12.3"
+    assert len(d.table()) == 3  # no compound block without compounds

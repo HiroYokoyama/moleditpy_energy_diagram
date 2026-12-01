@@ -197,6 +197,11 @@ class DiagramWindow(QMainWindow):
                 )
             )
         )
+        edit.addSeparator()
+        self.act_copy_table = self._action(edit, "Copy &Values as Table", self.copy_table)
+        self.act_copy_table.setToolTip(
+            "Every level's value and every compound's energy, tab-separated for a spreadsheet."
+        )
 
     def _action(self, menu, text, slot, shortcut=None) -> QAction:
         action = QAction(text, self)
@@ -1170,6 +1175,7 @@ class DiagramWindow(QMainWindow):
         menu.addAction("Reset Every Position", self.reset_every_position)
         menu.addSeparator()
         menu.addAction("Copy Image", self.copy_image)
+        menu.addAction("Copy Values as Table", self.copy_table)
         menu.addAction("Export Image...", self.export_dialog)
         menu.exec(QCursor.pos())
 
@@ -1315,6 +1321,11 @@ class DiagramWindow(QMainWindow):
             return False
         self.statusBar().showMessage(f"Exported {os.path.basename(path)}", 5000)
         return True
+
+    def copy_table(self) -> None:
+        text = "\n".join("\t".join(row) for row in self.diagram.table()) + "\n"
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage("Copied the values as a table.", 4000)
 
     def copy_image(self) -> None:
         image = QImage.fromData(render.png_bytes(self.diagram, dpi=300), "PNG")

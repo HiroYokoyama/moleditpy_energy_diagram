@@ -613,3 +613,13 @@ def test_opening_a_diagram_starts_a_new_history(window, tmp_path):
     window.session.save(str(path))
     window.open_path(str(path))
     assert not window.act_undo.isEnabled()
+
+
+def test_copy_values_as_a_table(window, qapp):
+    add_levels(window, "0", "-5")
+    set_cell(window, 0, 0, "R")
+    window.copy_table()
+    lines = qapp.clipboard().text().splitlines()
+    assert lines[0].split("\t")[0] == "Pathway"
+    assert lines[1].split("\t") == ["Pathway 1", "R", "Min", "0", "0.0"]
+    assert lines[2].split("\t")[-1] == "-5.0"
