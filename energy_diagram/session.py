@@ -27,9 +27,24 @@ class Session:
         self.last_dir = ""
         self.listeners = []
         self._restore()
+        self._reset_history()
 
     # ------------------------------------------------------------ changes
-    def changed(self) -> None:
+    def changed(self, merge: str = "") -> None:
+        """Record an edit already made to ``self.diagram``.
+
+        ``merge`` names a run of edits that undo as one step: typing into a
+        style field or spinning a number sends one change per keystroke, and
+        consecutive changes with the same non-empty key replace each other.
+        """
+        snapshot = self.diagram.to_dict()
+        if snapshot != self._current:
+            if not (merge and merge == self._merge and self._undo):
+                self._undo.append(self._current)
+                del self._undo[: -self.HISTORY]
+            self._current = snapshot
+            self._redo.clear()
+        self._merge = merge
         self.dirty = True
         self._autosave()
         self._notify()
@@ -38,8 +53,42 @@ class Session:
         self.diagram = diagram
         self.path = path
         self.dirty = dirty
+        self._reset_history()
         self._autosave()
         self._notify()
+
+    # ------------------------------------------------------------ history
+    HISTORY = 200
+
+    def _reset_history(self) -> None:
+        self._undo: list = []
+        self._redo: list = []
+        self._current = self.diagram.to_dict()
+        self._merge = ""
+
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> bool:
+        return self._step(self._undo, self._redo)
+
+    def redo(self) -> bool:
+        return self._step(self._redo, self._undo)
+
+    def _step(self, source: list, target: list) -> bool:
+        if not source:
+            return False
+        target.append(self._current)
+        self._current = source.pop()
+        self.diagram = model.Diagram.from_dict(self._current)
+        self._merge = ""
+        self.dirty = True
+        self._autosave()
+        self._notify()
+        return True
 
     def new(self) -> None:
         self.replace(model.Diagram())

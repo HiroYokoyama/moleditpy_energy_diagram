@@ -67,6 +67,15 @@ class Draggable:
 
 
 @dataclass
+class _Movable:
+    """A label or value still in its default place, free to step aside."""
+
+    draggable: Draggable
+    way: str  # "up" (labels, a peak's value), "value" (below its bar), "both" (barriers)
+    flip: float = 0.0  # points, besides its own height, from below the bar to above it
+
+
+@dataclass
 class Rendered:
     axes: object
     draggables: list
@@ -100,6 +109,81 @@ def structure_image(smiles: str):
         image = None
     _structure_cache[smiles] = image
     return image
+
+
+#: Molecules drawn side by side with a "+" between them: SMILES never
+#: contain spaces, so " + " cannot be mistaken for a charge like [NH4+].
+_PLUS = re.compile(r"\s+\+\s+")
+FRAGMENT_BOND = 30  # pixels per bond when molecules share one scale
+
+
+def structure_parts(smiles: str) -> list:
+    """The molecules of a level's structure: ``A + B`` is two, ``A.B`` one."""
+    return [part.strip() for part in _PLUS.split(smiles.strip()) if part.strip()]
+
+
+_fragment_cache: dict = {}
+
+
+def fragment_image(smiles: str):
+    """One molecule at a fixed bond length, cropped to it, or None.
+
+    Molecules shown together share one scale, so water stays small beside
+    a catalyst instead of filling the same square.
+    """
+    if smiles in _fragment_cache:
+        return _fragment_cache[smiles]
+    image = None
+    try:
+        from matplotlib import image as mpimg
+        from rdkit import Chem
+        from rdkit.Chem.Draw import rdMolDraw2D
+
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is not None:
+            drawer = rdMolDraw2D.MolDraw2DCairo(-1, -1)
+            options = drawer.drawOptions()
+            options.clearBackground = False
+            options.fixedBondLength = FRAGMENT_BOND
+            # Atom labels in proportion to the bonds, as journal styles draw them.
+            options.fixedFontSize = round(FRAGMENT_BOND * 0.6)
+            drawer.DrawMolecule(mol)
+            drawer.FinishDrawing()
+            image = mpimg.imread(io.BytesIO(drawer.GetDrawingText()), format="png")
+    except Exception:  # rdkit without Cairo, or an odd SMILES
+        logger.debug("fragment image for %r failed", smiles, exc_info=True)
+        image = None
+    _fragment_cache[smiles] = image
+    return image
+
+
+def structure_box(smiles: str, size: float, dpi: float, plus_style: dict):
+    """The drawing of a level's structure and its height in points, or None.
+
+    One molecule fills a square ``size`` points wide. Several, written
+    ``A + B``, are drawn on one scale with a "+" between them; the largest
+    one gets ``size`` points on its longer side.
+    """
+    from matplotlib.offsetbox import HPacker, TextArea
+
+    parts = structure_parts(smiles)
+    if len(parts) <= 1:
+        image = structure_image(parts[0] if parts else smiles)
+        if image is None:
+            return None
+        return OffsetImage(image, zoom=size / 72.0 * dpi / image.shape[1]), size
+    images = [fragment_image(part) for part in parts]
+    if any(image is None for image in images):
+        return None
+    longest = max(max(image.shape[:2]) for image in images)
+    zoom = size / 72.0 * dpi / longest
+    children = []
+    for i, image in enumerate(images):
+        if i:
+            children.append(TextArea("+", textprops=plus_style))
+        children.append(OffsetImage(image, zoom=zoom))
+    height = max(image.shape[0] for image in images) * zoom * 72.0 / dpi
+    return HPacker(children=children, align="center", pad=0, sep=3), height
 
 
 # ------------------------------------------------------------------- text
@@ -207,6 +291,8 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
     ax.patch.set_facecolor(style.background)
     ax.patch.set_alpha(0.0 if style.transparent else 1.0)
     draggables: list[Draggable] = []
+    movables: list[_Movable] = []
+    barrier_movables: list[_Movable] = []
     bars: dict = {}
 
     for p_index, points in geometry.connectors:
@@ -243,6 +329,7 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
         peak = g.x1 <= g.x0  # a curve's transition state: nothing below it
         energy_base = (0.0, gap) if peak else (0.0, -gap)
         label_lift = gap + (style.energy_size * 1.35 if peak and level.show_energy else 0.0)
+        level_movables = []
         if level.show_label and level.label:
             base = (0.0, label_lift)
             text = ax.annotate(
@@ -256,6 +343,8 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
                 **text_style(style, "label", g.color),
             )
             draggables.append(Draggable(text, "label", g.pathway, g.index, base))
+            if not any(level.label_offset):
+                level_movables.append(_Movable(draggables[-1], "up"))
         if level.show_energy:
             base = energy_base
             text = ax.annotate(
@@ -269,14 +358,23 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
                 **text_style(style, "energy", g.color),
             )
             draggables.append(Draggable(text, "energy", g.pathway, g.index, base))
+            if not any(level.energy_offset):
+                # Before the label, so a value that jumps above its bar
+                # pushes the label up rather than landing on it.
+                flip = 0.0 if peak else 2 * gap
+                way = "up" if peak else "value"
+                level_movables.insert(0, _Movable(draggables[-1], way, flip))
+        movables.extend(level_movables)
         if style.show_structures and level.show_structure and level.smiles:
-            image = structure_image(level.smiles)
-            if image is not None:
-                zoom = structure_points / 72.0 * figure.dpi / image.shape[1]
-                lift = label_lift + style.label_size * 1.6 + structure_points / 2
+            plus_style = text_style(style, "label", g.color)
+            plus_style["fontsize"] = style.label_size * 1.3
+            drawing = structure_box(level.smiles, structure_points, figure.dpi, plus_style)
+            if drawing is not None:
+                content, height = drawing
+                lift = label_lift + style.label_size * 1.6 + height / 2
                 base = (0.0, lift)
                 box = AnnotationBbox(
-                    OffsetImage(image, zoom=zoom),
+                    content,
                     (g.x, g.y),
                     xybox=_plus(base, level.structure_offset),
                     boxcoords="offset points",
@@ -331,6 +429,8 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
             **text_style(style, "barrier", color),
         )
         draggables.append(Draggable(text, "barrier", p_index, index, base))
+        if not any(level.barrier_offset):
+            barrier_movables.append(_Movable(draggables[-1], "both"))
 
     ax.set_xlim(*geometry.x_range)
     if style.y_fixed and style.y_max > style.y_min:
@@ -344,7 +444,87 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
     _axes(ax, style, low, high)
     _legend(ax, diagram)
     figure.tight_layout()
+    movables.extend(barrier_movables)
+    if style.avoid_overlaps and movables:
+        _separate(figure, movables, draggables, list(bars))
     return Rendered(ax, draggables, bars)
+
+
+# ---------------------------------------------------------------- overlaps
+
+MAX_STEPS = 12
+
+
+def _renderer(figure):
+    get = getattr(figure, "_get_renderer", None)
+    return get() if get is not None else figure.canvas.get_renderer()
+
+
+def _overlap(a, b, pad: float = 1.0) -> float:
+    """The area two boxes share, with ``pad`` pixels of air around each."""
+    w = min(a.x1, b.x1) - max(a.x0, b.x0) + pad
+    h = min(a.y1, b.y1) - max(a.y0, b.y0) + pad
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _separate(figure, movables: list, draggables: list, bars: list) -> None:
+    """Step labels and values that overlap other text or bars out of the way.
+
+    Only items still in their default place move; one the user has dragged
+    stays where it was put and is something to keep clear of. Each item takes
+    the first place along its way out (up for labels, above the bar and then
+    further for values) that touches nothing already placed. A value drawn
+    on top of the same value at the same spot - two pathways sharing a
+    level - is hidden instead, so the number is not printed twice.
+    """
+    renderer = _renderer(figure)
+    px = figure.dpi / 72.0  # pixels per point
+    moving = {id(m.draggable) for m in movables}
+    obstacles = []
+    for bar in bars:
+        box = bar.get_window_extent(renderer)
+        half = bar.get_linewidth() * px / 2
+        obstacles.append(box.expanded(1.0, 1.0).padded(half) if box.width else box.padded(half))
+    for d in draggables:
+        if id(d) not in moving and d.artist.get_visible():
+            obstacles.append(d.artist.get_window_extent(renderer))
+    placed = []  # (item, text, box)
+    for m in movables:
+        d = m.draggable
+        box = d.artist.get_window_extent(renderer)
+        text = d.artist.get_text()
+        if any(
+            item == d.item
+            and other == text
+            and _overlap(box, b, 0.0) > 0.6 * box.width * box.height
+            for item, other, b in placed
+        ):
+            d.artist.set_visible(False)
+            continue
+        step = max(box.height * 0.6, 2.0)
+        if m.way == "up":
+            shifts = [k * step for k in range(MAX_STEPS + 1)]
+        elif m.way == "both":
+            shifts = [0.0] + [s * k * step for k in range(1, MAX_STEPS) for s in (1, -1)]
+        else:
+            jump = m.flip * px + box.height
+            shifts = [0.0, jump] + [jump + k * step for k in range(1, MAX_STEPS)]
+            shifts += [-k * step for k in range(1, MAX_STEPS)]
+        best, best_cost = 0.0, None
+        for dy in shifts:
+            moved = box.translated(0.0, dy)
+            cost = sum(_overlap(moved, b) for b in obstacles) + sum(
+                _overlap(moved, b) for _, _, b in placed
+            )
+            if best_cost is None or cost < best_cost:
+                best, best_cost = dy, cost
+            if cost == 0.0:
+                break
+        if best:
+            x, y = d.offset()
+            d.set_offset(x, y + best / px)
+            box = box.translated(0.0, best)
+        placed.append((d.item, text, box))
 
 
 def _axes(ax, style: model.Style, low: float, high: float) -> None:

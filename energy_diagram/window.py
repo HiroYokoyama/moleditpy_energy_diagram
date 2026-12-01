@@ -185,6 +185,24 @@ class DiagramWindow(QMainWindow):
         menu.addSeparator()
         self._action(menu, "&Close", self.close, QKeySequence.StandardKey.Close)
 
+        edit = self.menuBar().addMenu("&Edit")
+        self.act_undo = self._action(edit, "&Undo", self.undo, QKeySequence.StandardKey.Undo)
+        self.act_redo = self._action(edit, "&Redo", self.redo, QKeySequence.StandardKey.Redo)
+        # Windows' standard Redo is Ctrl+Y only; take Ctrl+Shift+Z there too.
+        self.act_redo.setShortcuts(
+            list(
+                dict.fromkeys(
+                    [*QKeySequence.keyBindings(QKeySequence.StandardKey.Redo)]
+                    + [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+                )
+            )
+        )
+        edit.addSeparator()
+        self.act_copy_table = self._action(edit, "Copy &Values as Table", self.copy_table)
+        self.act_copy_table.setToolTip(
+            "Every level's value and every compound's energy, tab-separated for a spreadsheet."
+        )
+
     def _action(self, menu, text, slot, shortcut=None) -> QAction:
         action = QAction(text, self)
         if shortcut is not None:
@@ -242,7 +260,8 @@ class DiagramWindow(QMainWindow):
             COL_POS: "Horizontal position; blank places the level by its row.",
             COL_SHOW_LABEL: "Show the label.",
             COL_SHOW_VALUE: "Show the value.",
-            COL_SMILES: "Drawn above the level when Style > Show structures is on.",
+            COL_SMILES: "Drawn above the level when Style > Show structures is on. "
+            "Write A + B (with spaces) to draw two molecules with a plus between them.",
         }
         for col, tip in tips.items():
             self.levels.horizontalHeaderItem(col).setToolTip(tip)
@@ -373,7 +392,7 @@ class DiagramWindow(QMainWindow):
         def text(name, label, placeholder="", tip=""):
             widget = QLineEdit()
             widget.setPlaceholderText(placeholder)
-            widget.textChanged.connect(lambda value, n=name: self._style_set(n, value))
+            widget.textChanged.connect(lambda value, n=name: self._style_set(n, value, True))
             return keep(name, widget, label, tip)
 
         def number(name, label, low, high, step, decimals=1, suffix="", special="", tip=""):
@@ -384,7 +403,9 @@ class DiagramWindow(QMainWindow):
             widget.setSuffix(suffix)
             if special:
                 widget.setSpecialValueText(special)
-            widget.valueChanged.connect(lambda value, n=name: self._style_set(n, float(value)))
+            widget.valueChanged.connect(
+                lambda value, n=name: self._style_set(n, float(value), True)
+            )
             return keep(name, widget, label, tip)
 
         def check(name, label, tip=""):
@@ -414,7 +435,7 @@ class DiagramWindow(QMainWindow):
         )
         widget = QSpinBox()
         widget.setRange(0, 6)
-        widget.valueChanged.connect(lambda value: self._style_set("decimals", int(value)))
+        widget.valueChanged.connect(lambda value: self._style_set("decimals", int(value), True))
         keep("decimals", widget, "Decimals:")
         check("energy_parentheses", "Values in parentheses")
         check("energy_sign", "Plus sign on positive values")
@@ -457,7 +478,9 @@ class DiagramWindow(QMainWindow):
             size.setSingleStep(0.5)
             size.setDecimals(1)
             size.setSuffix(" pt")
-            size.valueChanged.connect(lambda v, n=f"{role}_size": self._style_set(n, float(v)))
+            size.valueChanged.connect(
+                lambda v, n=f"{role}_size": self._style_set(n, float(v), True)
+            )
             self.style_widgets[f"{role}_size"] = size
             grid.addWidget(size, row, 2)
             for col, prop in ((3, "bold"), (4, "italic")):
@@ -490,6 +513,12 @@ class DiagramWindow(QMainWindow):
         number("level_linewidth", "Level thickness:", 0.5, 8, 0.25, 2, " pt")
         number("connector_linewidth", "Connector thickness:", 0.25, 5, 0.25, 2, " pt")
         number("text_gap", "Gap to label and value:", 0, 30, 0.5, 1, " pt")
+        check(
+            "avoid_overlaps",
+            "Move labels and values apart when they overlap",
+            "Labels and values left in their default place step out of each other's way; "
+            "a value printed twice at the same spot is shown once. Dragged ones stay put.",
+        )
 
         group("Barriers")
         check("show_barriers", "Show barriers (‡ arrows from the minimum before each TS)")
@@ -541,6 +570,16 @@ class DiagramWindow(QMainWindow):
     # ============================================================ refreshing
     def _session_changed(self) -> None:
         self._update_title()
+        self.act_undo.setEnabled(self.session.can_undo())
+        self.act_redo.setEnabled(self.session.can_redo())
+
+    def undo(self) -> None:
+        if self.session.undo():
+            self.refresh_all()
+
+    def redo(self) -> None:
+        if self.session.redo():
+            self.refresh_all()
 
     def refresh_all(self) -> None:
         """Every widget from the diagram, then the figure."""
@@ -553,15 +592,15 @@ class DiagramWindow(QMainWindow):
             self.act_project.setChecked(self.diagram.store_in_project)
         finally:
             self._filling = False
-        self._update_title()
+        self._session_changed()
         self.redraw()
 
     def _update_title(self) -> None:
         name = os.path.basename(self.session.path) if self.session.path else "Untitled"
         self.setWindowTitle(f"{TITLE} - {name}{'*' if self.session.dirty else ''}")
 
-    def _changed(self, redraw: bool = True) -> None:
-        self.session.changed()
+    def _changed(self, redraw: bool = True, merge: str = "") -> None:
+        self.session.changed(merge)
         if redraw:
             self._redraw_timer.start()
 
@@ -685,13 +724,14 @@ class DiagramWindow(QMainWindow):
             widget.blockSignals(False)
 
     # ================================================================= edits
-    def _style_set(self, name: str, value) -> None:
+    def _style_set(self, name: str, value, merge: bool = False) -> None:
         if self._filling or value is None:  # None: a list with nothing chosen
             return
         setattr(self.diagram.style, name, value)
         if name in ("input_unit", "display_unit", "zero", "decimals"):
             self._refresh_values()
-        self._changed()
+        # Typing or spinning sends a change per keystroke; undo takes them as one.
+        self._changed(merge=f"style:{name}" if merge else "")
 
     def reset_style(self) -> None:
         self.diagram.style = model.Style()
@@ -871,10 +911,33 @@ class DiagramWindow(QMainWindow):
         if not smiles:
             QMessageBox.information(self, TITLE, "No molecule is open in MoleditPy.")
             return
-        pathway.levels[row].smiles = smiles
+        level = pathway.levels[row]
+        if level.smiles and level.smiles != smiles:
+            choice = self.ask_add_or_replace()
+            if choice == "add":
+                smiles = f"{level.smiles} + {smiles}"
+            elif choice != "replace":
+                return
+        level.smiles = smiles
         self._fill_levels()
         self.levels.selectRow(row)
         self._changed()
+
+    def ask_add_or_replace(self) -> str:
+        """ "add", "replace" or "" for a level that already has a structure."""
+        box = QMessageBox(self)
+        box.setWindowTitle(TITLE)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("This level already has a structure.")
+        box.setInformativeText("Add the loaded molecule beside it (drawn as A + B), or replace it?")
+        add = box.addButton("Add with +", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(add)
+        box.exec()
+        if box.clickedButton() is add:
+            return "add"
+        return "replace" if box.clickedButton() is replace else ""
 
     def reset_positions(self) -> None:
         for level in self.current_pathway().levels:
@@ -1136,6 +1199,7 @@ class DiagramWindow(QMainWindow):
         menu.addAction("Reset Every Position", self.reset_every_position)
         menu.addSeparator()
         menu.addAction("Copy Image", self.copy_image)
+        menu.addAction("Copy Values as Table", self.copy_table)
         menu.addAction("Export Image...", self.export_dialog)
         menu.exec(QCursor.pos())
 
@@ -1281,6 +1345,11 @@ class DiagramWindow(QMainWindow):
             return False
         self.statusBar().showMessage(f"Exported {os.path.basename(path)}", 5000)
         return True
+
+    def copy_table(self) -> None:
+        text = "\n".join("\t".join(row) for row in self.diagram.table()) + "\n"
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage("Copied the values as a table.", 4000)
 
     def copy_image(self) -> None:
         image = QImage.fromData(render.png_bytes(self.diagram, dpi=300), "PNG")

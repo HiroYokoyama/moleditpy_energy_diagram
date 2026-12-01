@@ -389,6 +389,13 @@ def test_structure_from_the_loaded_molecule(plugin, answers):
     window.structure_from_loaded()
     assert window.diagram.pathways[0].levels[0].smiles == "CCO"
 
+    plugin.current_molecule = Chem.MolFromSmiles("O")
+    for choice, expected in (("", "CCO"), ("add", "CCO + O"), ("replace", "O")):
+        window.ask_add_or_replace = lambda c=choice: c
+        window.levels.selectRow(0)
+        window.structure_from_loaded()
+        assert window.diagram.pathways[0].levels[0].smiles == expected
+
 
 # ------------------------------------------------------- result analyzers
 
@@ -554,3 +561,72 @@ def test_the_canvas_draws_with_the_diagram_fonts(window, monkeypatch):
     window.canvas.draw()
     assert seen and seen[-1].endswith(":italic")
     assert matplotlib.rcParams["mathtext.fontset"] != "custom"
+
+
+# ------------------------------------------------------------------ undo
+
+
+def test_undo_and_redo_table_edits(window):
+    assert not window.act_undo.isEnabled()
+    add_levels(window, "0", "10")
+    assert window.act_undo.isEnabled()
+    window.remove_level()
+    assert [lv.energy for lv in window.diagram.pathways[0].levels] == ["0"]
+    window.undo()
+    assert [lv.energy for lv in window.diagram.pathways[0].levels] == ["0", "10"]
+    assert window.levels.rowCount() == 2
+    assert window.act_redo.isEnabled()
+    window.redo()
+    assert [lv.energy for lv in window.diagram.pathways[0].levels] == ["0"]
+    assert not window.act_redo.isEnabled()
+
+
+def test_a_new_edit_drops_the_redo_steps(window):
+    add_levels(window, "0", "10")
+    window.undo()
+    window.add_level()
+    assert not window.act_redo.isEnabled()
+
+
+def test_undo_puts_a_dragged_label_back(window):
+    add_levels(window, "0", "10")
+    set_cell(window, 0, 0, "R")
+    window.redraw()
+    label = next(d for d in window.rendered.draggables if d.item == "label")
+    drag(window, label, 40, 0)
+    assert window.diagram.pathways[0].levels[0].label_offset != [0.0, 0.0]
+    window.undo()
+    assert window.diagram.pathways[0].levels[0].label_offset == [0.0, 0.0]
+    assert window.diagram.pathways[0].levels[0].label == "R"
+
+
+def test_typing_a_style_field_undoes_as_one_step(window):
+    field = window.style_widgets["title"]
+    for text in ("A", "Ab", "Abc"):
+        field.setText(text)
+    window.style_widgets["fig_width"].setValue(5.0)
+    window.style_widgets["fig_width"].setValue(5.5)
+    window.undo()
+    assert window.diagram.style.fig_width == 6.0
+    assert window.diagram.style.title == "Abc"
+    window.undo()
+    assert window.diagram.style.title == ""
+    assert window.style_widgets["title"].text() == ""
+
+
+def test_opening_a_diagram_starts_a_new_history(window, tmp_path):
+    add_levels(window, "0")
+    path = tmp_path / "a.pmeedg"
+    window.session.save(str(path))
+    window.open_path(str(path))
+    assert not window.act_undo.isEnabled()
+
+
+def test_copy_values_as_a_table(window, qapp):
+    add_levels(window, "0", "-5")
+    set_cell(window, 0, 0, "R")
+    window.copy_table()
+    lines = qapp.clipboard().text().splitlines()
+    assert lines[0].split("\t")[0] == "Pathway"
+    assert lines[1].split("\t") == ["Pathway 1", "R", "Min", "0", "0.0"]
+    assert lines[2].split("\t")[-1] == "-5.0"
