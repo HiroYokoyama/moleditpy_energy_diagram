@@ -226,3 +226,69 @@ def test_unknown_export_format_is_refused(tmp_path):
 def test_png_bytes_and_transparency():
     data = render.png_bytes(sample(transparent=True), dpi=72)
     assert data.startswith(b"\x89PNG")
+
+
+# --------------------------------------------------------------- overlaps
+
+
+def two_close_pathways(**style):
+    d = sample(**style)
+    other = model.Pathway(name="B", color=d.next_color())
+    other.levels = [
+        model.Level("R'", "0"),
+        model.Level("TS'", "22", kind=model.KIND_TS),
+        model.Level("P'", "-10"),
+    ]
+    d.pathways.append(other)
+    return d
+
+
+def boxes(figure, rendered, item):
+    renderer = render._renderer(figure)
+    return [
+        (d, d.artist.get_window_extent(renderer))
+        for d in rendered.draggables
+        if d.item == item and d.artist.get_visible()
+    ]
+
+
+def test_close_levels_get_their_text_apart():
+    figure = Figure()
+    rendered = render.render(two_close_pathways(), figure)
+    shown = boxes(figure, rendered, "label") + boxes(figure, rendered, "energy")
+    for i, (_, a) in enumerate(shown):
+        for _, b in shown[i + 1 :]:
+            assert render._overlap(a, b, 0.0) == 0.0
+
+
+def test_the_upper_value_goes_above_its_bar_under_its_label():
+    figure = Figure()
+    rendered = render.render(two_close_pathways(), figure)
+    upper = {d.item: d for d in rendered.draggables if (d.pathway, d.index) == (1, 1)}
+    assert upper["energy"].offset()[1] > 0  # moved from below the bar to above it
+    label_box = upper["label"].artist.get_window_extent(render._renderer(figure))
+    value_box = upper["energy"].artist.get_window_extent(render._renderer(figure))
+    assert label_box.y0 >= value_box.y1 - 0.5
+
+
+def test_a_value_printed_twice_at_one_spot_is_shown_once():
+    rendered = render.render(two_close_pathways(), Figure())
+    zeros = [
+        d.artist.get_visible() for d in rendered.draggables if d.item == "energy" and d.index == 0
+    ]
+    assert zeros == [True, False]
+
+
+def test_a_dragged_item_is_left_where_it_was_put():
+    d = two_close_pathways()
+    d.pathways[1].levels[1].energy_offset = [0.0, -1.0]
+    rendered = render.render(d, Figure())
+    value = next(x for x in rendered.draggables if (x.item, x.pathway, x.index) == ("energy", 1, 1))
+    assert value.offset() == pytest.approx((0.0, value.base[1] - 1.0))
+
+
+def test_overlaps_are_left_alone_when_switched_off():
+    rendered = render.render(two_close_pathways(avoid_overlaps=False), Figure())
+    for d in rendered.draggables:
+        assert d.offset() == pytest.approx(d.base)
+        assert d.artist.get_visible()

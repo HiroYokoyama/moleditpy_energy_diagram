@@ -247,6 +247,7 @@ class Style:
     level_linewidth: float = 2.5
     connector_linewidth: float = 1.0
     text_gap: float = 3.0  # points between a bar and its label or value
+    avoid_overlaps: bool = True  # step labels and values out of each other's way
     # Barriers
     show_barriers: bool = False
     barrier_symbol: bool = True  # "ΔG‡ = " before the value

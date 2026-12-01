@@ -507,6 +507,12 @@ class DiagramWindow(QMainWindow):
         number("level_linewidth", "Level thickness:", 0.5, 8, 0.25, 2, " pt")
         number("connector_linewidth", "Connector thickness:", 0.25, 5, 0.25, 2, " pt")
         number("text_gap", "Gap to label and value:", 0, 30, 0.5, 1, " pt")
+        check(
+            "avoid_overlaps",
+            "Move labels and values apart when they overlap",
+            "Labels and values left in their default place step out of each other's way; "
+            "a value printed twice at the same spot is shown once. Dragged ones stay put.",
+        )
 
         group("Barriers")
         check("show_barriers", "Show barriers (‡ arrows from the minimum before each TS)")
