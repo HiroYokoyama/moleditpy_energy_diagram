@@ -185,6 +185,19 @@ class DiagramWindow(QMainWindow):
         menu.addSeparator()
         self._action(menu, "&Close", self.close, QKeySequence.StandardKey.Close)
 
+        edit = self.menuBar().addMenu("&Edit")
+        self.act_undo = self._action(edit, "&Undo", self.undo, QKeySequence.StandardKey.Undo)
+        self.act_redo = self._action(edit, "&Redo", self.redo, QKeySequence.StandardKey.Redo)
+        # Windows' standard Redo is Ctrl+Y only; take Ctrl+Shift+Z there too.
+        self.act_redo.setShortcuts(
+            list(
+                dict.fromkeys(
+                    [*QKeySequence.keyBindings(QKeySequence.StandardKey.Redo)]
+                    + [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+                )
+            )
+        )
+
     def _action(self, menu, text, slot, shortcut=None) -> QAction:
         action = QAction(text, self)
         if shortcut is not None:
@@ -373,7 +386,7 @@ class DiagramWindow(QMainWindow):
         def text(name, label, placeholder="", tip=""):
             widget = QLineEdit()
             widget.setPlaceholderText(placeholder)
-            widget.textChanged.connect(lambda value, n=name: self._style_set(n, value))
+            widget.textChanged.connect(lambda value, n=name: self._style_set(n, value, True))
             return keep(name, widget, label, tip)
 
         def number(name, label, low, high, step, decimals=1, suffix="", special="", tip=""):
@@ -384,7 +397,9 @@ class DiagramWindow(QMainWindow):
             widget.setSuffix(suffix)
             if special:
                 widget.setSpecialValueText(special)
-            widget.valueChanged.connect(lambda value, n=name: self._style_set(n, float(value)))
+            widget.valueChanged.connect(
+                lambda value, n=name: self._style_set(n, float(value), True)
+            )
             return keep(name, widget, label, tip)
 
         def check(name, label, tip=""):
@@ -414,7 +429,7 @@ class DiagramWindow(QMainWindow):
         )
         widget = QSpinBox()
         widget.setRange(0, 6)
-        widget.valueChanged.connect(lambda value: self._style_set("decimals", int(value)))
+        widget.valueChanged.connect(lambda value: self._style_set("decimals", int(value), True))
         keep("decimals", widget, "Decimals:")
         check("energy_parentheses", "Values in parentheses")
         check("energy_sign", "Plus sign on positive values")
@@ -457,7 +472,9 @@ class DiagramWindow(QMainWindow):
             size.setSingleStep(0.5)
             size.setDecimals(1)
             size.setSuffix(" pt")
-            size.valueChanged.connect(lambda v, n=f"{role}_size": self._style_set(n, float(v)))
+            size.valueChanged.connect(
+                lambda v, n=f"{role}_size": self._style_set(n, float(v), True)
+            )
             self.style_widgets[f"{role}_size"] = size
             grid.addWidget(size, row, 2)
             for col, prop in ((3, "bold"), (4, "italic")):
@@ -541,6 +558,16 @@ class DiagramWindow(QMainWindow):
     # ============================================================ refreshing
     def _session_changed(self) -> None:
         self._update_title()
+        self.act_undo.setEnabled(self.session.can_undo())
+        self.act_redo.setEnabled(self.session.can_redo())
+
+    def undo(self) -> None:
+        if self.session.undo():
+            self.refresh_all()
+
+    def redo(self) -> None:
+        if self.session.redo():
+            self.refresh_all()
 
     def refresh_all(self) -> None:
         """Every widget from the diagram, then the figure."""
@@ -553,15 +580,15 @@ class DiagramWindow(QMainWindow):
             self.act_project.setChecked(self.diagram.store_in_project)
         finally:
             self._filling = False
-        self._update_title()
+        self._session_changed()
         self.redraw()
 
     def _update_title(self) -> None:
         name = os.path.basename(self.session.path) if self.session.path else "Untitled"
         self.setWindowTitle(f"{TITLE} - {name}{'*' if self.session.dirty else ''}")
 
-    def _changed(self, redraw: bool = True) -> None:
-        self.session.changed()
+    def _changed(self, redraw: bool = True, merge: str = "") -> None:
+        self.session.changed(merge)
         if redraw:
             self._redraw_timer.start()
 
@@ -685,13 +712,14 @@ class DiagramWindow(QMainWindow):
             widget.blockSignals(False)
 
     # ================================================================= edits
-    def _style_set(self, name: str, value) -> None:
+    def _style_set(self, name: str, value, merge: bool = False) -> None:
         if self._filling or value is None:  # None: a list with nothing chosen
             return
         setattr(self.diagram.style, name, value)
         if name in ("input_unit", "display_unit", "zero", "decimals"):
             self._refresh_values()
-        self._changed()
+        # Typing or spinning sends a change per keystroke; undo takes them as one.
+        self._changed(merge=f"style:{name}" if merge else "")
 
     def reset_style(self) -> None:
         self.diagram.style = model.Style()
