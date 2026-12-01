@@ -292,3 +292,43 @@ def test_overlaps_are_left_alone_when_switched_off():
     for d in rendered.draggables:
         assert d.offset() == pytest.approx(d.base)
         assert d.artist.get_visible()
+
+
+@pytest.mark.parametrize(
+    "smiles, parts",
+    [
+        ("CCO", ["CCO"]),
+        ("[Na+].[Cl-]", ["[Na+].[Cl-]"]),  # a dot keeps one drawing
+        ("C[NH3+] + O", ["C[NH3+]", "O"]),  # a charge's + is not a separator
+        ("  CCO +  O + N ", ["CCO", "O", "N"]),
+        ("CCO+O", ["CCO+O"]),  # no spaces, no split
+    ],
+)
+def test_structure_parts(smiles, parts):
+    assert render.structure_parts(smiles) == parts
+
+
+def test_several_molecules_are_drawn_with_a_plus():
+    pytest.importorskip("rdkit")
+    from matplotlib.offsetbox import HPacker, TextArea
+
+    d = sample(show_structures=True)
+    d.pathways[0].levels[0].smiles = "c1ccccc1Br + O"
+    d.pathways[0].levels[2].smiles = "CCO"
+    rendered = render.render(d, Figure())
+    boxes = {x.index: x.artist for x in rendered.draggables if x.item == "structure"}
+    if not boxes:
+        pytest.skip("RDKit cannot draw PNGs here (no Cairo)")
+    packed = boxes[0].offsetbox
+    assert isinstance(packed, HPacker)
+    texts = [c.get_text() for c in packed.get_children() if isinstance(c, TextArea)]
+    assert texts == ["+"]
+    assert not isinstance(boxes[2].offsetbox, HPacker)
+
+
+def test_a_bad_molecule_in_a_sum_draws_nothing():
+    pytest.importorskip("rdkit")
+    d = sample(show_structures=True)
+    d.pathways[0].levels[0].smiles = "CCO + notasmiles("
+    rendered = render.render(d, Figure())
+    assert not [x for x in rendered.draggables if x.item == "structure"]

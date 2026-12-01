@@ -389,6 +389,13 @@ def test_structure_from_the_loaded_molecule(plugin, answers):
     window.structure_from_loaded()
     assert window.diagram.pathways[0].levels[0].smiles == "CCO"
 
+    plugin.current_molecule = Chem.MolFromSmiles("O")
+    for choice, expected in (("", "CCO"), ("add", "CCO + O"), ("replace", "O")):
+        window.ask_add_or_replace = lambda c=choice: c
+        window.levels.selectRow(0)
+        window.structure_from_loaded()
+        assert window.diagram.pathways[0].levels[0].smiles == expected
+
 
 # ------------------------------------------------------- result analyzers
 

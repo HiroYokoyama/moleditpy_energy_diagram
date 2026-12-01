@@ -260,7 +260,8 @@ class DiagramWindow(QMainWindow):
             COL_POS: "Horizontal position; blank places the level by its row.",
             COL_SHOW_LABEL: "Show the label.",
             COL_SHOW_VALUE: "Show the value.",
-            COL_SMILES: "Drawn above the level when Style > Show structures is on.",
+            COL_SMILES: "Drawn above the level when Style > Show structures is on. "
+            "Write A + B (with spaces) to draw two molecules with a plus between them.",
         }
         for col, tip in tips.items():
             self.levels.horizontalHeaderItem(col).setToolTip(tip)
@@ -910,10 +911,33 @@ class DiagramWindow(QMainWindow):
         if not smiles:
             QMessageBox.information(self, TITLE, "No molecule is open in MoleditPy.")
             return
-        pathway.levels[row].smiles = smiles
+        level = pathway.levels[row]
+        if level.smiles and level.smiles != smiles:
+            choice = self.ask_add_or_replace()
+            if choice == "add":
+                smiles = f"{level.smiles} + {smiles}"
+            elif choice != "replace":
+                return
+        level.smiles = smiles
         self._fill_levels()
         self.levels.selectRow(row)
         self._changed()
+
+    def ask_add_or_replace(self) -> str:
+        """ "add", "replace" or "" for a level that already has a structure."""
+        box = QMessageBox(self)
+        box.setWindowTitle(TITLE)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("This level already has a structure.")
+        box.setInformativeText("Add the loaded molecule beside it (drawn as A + B), or replace it?")
+        add = box.addButton("Add with +", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(add)
+        box.exec()
+        if box.clickedButton() is add:
+            return "add"
+        return "replace" if box.clickedButton() is replace else ""
 
     def reset_positions(self) -> None:
         for level in self.current_pathway().levels:
