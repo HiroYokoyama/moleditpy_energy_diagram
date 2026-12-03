@@ -102,6 +102,21 @@ def test_the_zero_skips_hidden_pathways_and_bad_first_levels():
     assert d.values()[1][1:] == [0.0, 5.0]
 
 
+def test_each_pathway_can_start_at_zero():
+    d = diagram(5, 10)
+    d.pathways.append(
+        model.Pathway(name="b", levels=[model.Level(energy="20"), model.Level(energy="23")])
+    )
+    assert d.values()[1] == pytest.approx([15.0, 18.0])
+    d.style.zero = model.ZERO_EACH
+    assert d.values() == [[0.0, 5.0], [0.0, pytest.approx(3.0)]]
+    # A first level that cannot be worked out is skipped, per pathway.
+    d.pathways[1].levels.insert(0, model.Level(energy="nope"))
+    assert d.values()[1] == [None, 0.0, pytest.approx(3.0)]
+    # Saved and read back.
+    assert model.Diagram.from_dict(d.to_dict()).style.zero == model.ZERO_EACH
+
+
 def test_format_energy_options():
     d = diagram(0)
     assert d.format_energy(-3.456) == "−3.5"

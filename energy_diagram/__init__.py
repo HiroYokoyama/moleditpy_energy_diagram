@@ -14,7 +14,7 @@ import logging
 import os
 
 PLUGIN_NAME = "Reaction Energy Diagram"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.3.0"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Draw publication-quality reaction energy diagrams in a separate window: energies typed "

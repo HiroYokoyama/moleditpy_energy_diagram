@@ -431,6 +431,7 @@ class DiagramWindow(QMainWindow):
             "zero",
             [
                 (model.ZERO_FIRST, "First level of the first pathway"),
+                (model.ZERO_EACH, "First level of each pathway"),
                 (model.ZERO_NONE, "None (values are relative already)"),
             ],
             "Zero:",
