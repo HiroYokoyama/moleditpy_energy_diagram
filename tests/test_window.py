@@ -9,7 +9,7 @@ pytest.importorskip("matplotlib")
 
 from matplotlib.backend_bases import MouseEvent
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDoubleSpinBox, QMessageBox
 
 import energy_diagram
 from energy_diagram import model
@@ -700,3 +700,97 @@ def test_copy_values_as_a_table(window, qapp):
     assert lines[0].split("\t")[0] == "Pathway"
     assert lines[1].split("\t") == ["Pathway 1", "R", "Min", "0", "0.0"]
     assert lines[2].split("\t")[-1] == "-5.0"
+
+
+# ----------------------------------------------------------------- wheel
+
+
+def wheel(qapp, widget, delta, ctrl=False, pos=None):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    pos = QPointF(pos or QPoint(10, 10))
+    modifiers = Qt.KeyboardModifier.ControlModifier if ctrl else Qt.KeyboardModifier.NoModifier
+    event = QWheelEvent(
+        pos,
+        QPointF(widget.mapToGlobal(pos.toPoint())),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        modifiers,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    qapp.sendEvent(widget, event)
+    qapp.processEvents()
+    return event.isAccepted()
+
+
+def test_zoom_resizes_the_view_but_not_the_export(window, qapp):
+    window.show()
+    window.redraw()
+    width = window.canvas.width()
+    window.set_zoom(2.0)
+    assert window.canvas.width() == pytest.approx(2 * width, abs=2)
+    assert window.figure._original_dpi == 200
+    window.set_zoom(100)
+    assert window.zoom == 4.0
+    window.set_zoom(0)
+    assert window.zoom == 0.25
+    window.set_zoom(1.0)
+    assert window.canvas.width() == pytest.approx(width, abs=1)
+    window.zoom_to_fit()
+    assert window.canvas.width() <= window.scroll.viewport().width()
+    # Exports are drawn on their own figure at their own dpi.
+    window.set_zoom(3.0)
+    assert render_png_size(window) == render_png_size(window, zoom=1.0)
+
+
+def render_png_size(win, zoom=None):
+    from energy_diagram import render
+
+    if zoom is not None:
+        win.set_zoom(zoom)
+    image = render.png_bytes(win.diagram, dpi=100)
+    from PySide6.QtGui import QImage
+
+    picture = QImage.fromData(image, "PNG")
+    return picture.width(), picture.height()
+
+
+def test_ctrl_wheel_zooms_and_a_plain_wheel_scrolls(window, qapp):
+    window.resize(700, 400)
+    window.show()
+    window.set_zoom(3.0)
+    qapp.processEvents()
+    bar = window.scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(0)
+    # The canvas passes every wheel turn on (matplotlib used to swallow them,
+    # so the figure could not be scrolled). Qt 6 does not pass synthetic wheel
+    # events on to the parent, so the scroll area's viewport is fed directly.
+    assert not wheel(qapp, window.canvas, -120)
+    assert not wheel(qapp, window.canvas, 120, ctrl=True)
+    viewport = window.scroll.viewport()
+    wheel(qapp, viewport, -120)
+    assert bar.value() > 0 and window.zoom == 3.0
+    wheel(qapp, viewport, 120, ctrl=True)
+    assert window.zoom == pytest.approx(3.0 * 1.25)
+
+
+def test_the_wheel_does_not_change_settings_it_passes_over(window, qapp):
+    window.show()
+    window.tabs.setCurrentIndex(2)
+    spin = window.findChild(QDoubleSpinBox)
+    before = spin.value()
+    wheel(qapp, spin, 120)
+    assert spin.value() == before
+    spin.setFocus()
+    qapp.processEvents()
+    if spin.hasFocus():  # offscreen windows may not take focus
+        wheel(qapp, spin, 120)
+        assert spin.value() != before
+    add_levels(window, "0")
+    kind = window.levels.cellWidget(0, 1 + 2)
+    wheel(qapp, kind, -120)
+    assert kind.currentIndex() == 0
