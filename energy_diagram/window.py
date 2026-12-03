@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QColorDialog,
@@ -68,6 +69,7 @@ FILE_FILTER = f"Energy diagrams (*{model.FILE_EXTENSION});;All files (*)"
 OUTPUT_FILTER = "Output files (*.out *.log *.txt);;All files (*)"
 OUTPUT_EXTENSIONS = (".out", ".log", ".txt")
 SCREEN_DPI = 100
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.25, 4.0, 1.25
 
 # Level table columns.
 COL_LABEL, COL_ENERGY, COL_VALUE, COL_KIND, COL_POS, COL_SHOW_LABEL, COL_SHOW_VALUE, COL_SMILES = (
@@ -102,6 +104,45 @@ class DiagramCanvas(FigureCanvasQTAgg):
         with matplotlib.rc_context(render.math_rc(self._style())):
             super().draw()
 
+    def wheelEvent(self, event):
+        # Leave every wheel turn to the scroll area: plain scrolling, Ctrl zooming.
+        event.ignore()
+
+
+class WheelGuard(QObject):
+    """Keeps the wheel from changing a spin or combo box that was not clicked into.
+
+    Scrolling the settings must not change them under the mouse; an ignored
+    wheel event goes on to the scroll area instead.
+    """
+
+    def guard(self, widget) -> None:
+        widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # no focus from the wheel
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and not obj.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
+class DiagramScrollArea(QScrollArea):
+    """Scrolls the figure; Ctrl+wheel zooms it around the mouse."""
+
+    def __init__(self, zoom_by):
+        super().__init__()
+        self._zoom_by = zoom_by
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            steps = event.angleDelta().y() / 120.0
+            if steps:
+                self._zoom_by(ZOOM_STEP**steps, event.position().toPoint())
+            event.accept()
+            return
+        super().wheelEvent(event)
+
 
 class DiagramWindow(QMainWindow):
     def __init__(self, session, context=None, parent=None):
@@ -111,6 +152,7 @@ class DiagramWindow(QMainWindow):
         self._filling = False
         self._drag = None
         self.rendered = None
+        self.zoom = 1.0  # screen only: exports keep their own dpi
         self.setWindowTitle(TITLE)
         self.resize(1280, 760)
         self.figure = Figure(dpi=SCREEN_DPI)
@@ -142,11 +184,11 @@ class DiagramWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         hint = QLabel(
             "Drag a label, value or structure to move it. Right-click it to hide it or put it "
-            "back. Click a level to find it in the table."
+            "back. Click a level to find it in the table. Ctrl+wheel zooms."
         )
         hint.setWordWrap(True)
         right_layout.addWidget(hint)
-        self.scroll = QScrollArea()
+        self.scroll = DiagramScrollArea(self.zoom_by)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setWidget(self.canvas)
         self.scroll.setStyleSheet("QScrollArea { background: #808080; }")
@@ -159,6 +201,10 @@ class DiagramWindow(QMainWindow):
         self.canvas.mpl_connect("motion_notify_event", self._on_motion)
         self.canvas.mpl_connect("button_release_event", self._on_release)
         self._build_menu()
+        self._wheel_guard = WheelGuard(self)
+        for kind in (QAbstractSpinBox, QComboBox):
+            for widget in self.findChildren(kind):
+                self._wheel_guard.guard(widget)
 
     def _build_menu(self) -> None:
         menu = self.menuBar().addMenu("&File")
@@ -204,6 +250,14 @@ class DiagramWindow(QMainWindow):
         self.act_copy_table.setToolTip(
             "Every level's value and every compound's energy, tab-separated for a spreadsheet."
         )
+
+        view = self.menuBar().addMenu("&View")
+        zoom_in = self._action(view, "Zoom &In", lambda: self.zoom_by(ZOOM_STEP))
+        zoom_in.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self._action(view, "Zoom &Out", lambda: self.zoom_by(1 / ZOOM_STEP), "Ctrl+-")
+        self._action(view, "&Actual Size", lambda: self.set_zoom(1.0), "Ctrl+0")
+        self._action(view, "&Fit to Window", self.zoom_to_fit, "Ctrl+9")
+        view.setToolTipsVisible(True)
 
     def _action(self, menu, text, slot, shortcut=None) -> QAction:
         action = QAction(text, self)
@@ -431,6 +485,7 @@ class DiagramWindow(QMainWindow):
             "zero",
             [
                 (model.ZERO_FIRST, "First level of the first pathway"),
+                (model.ZERO_EACH, "First level of each pathway"),
                 (model.ZERO_NONE, "None (values are relative already)"),
             ],
             "Zero:",
@@ -659,6 +714,7 @@ class DiagramWindow(QMainWindow):
             kind.currentIndexChanged.connect(
                 lambda _=0, r=row, w=kind: self._kind_changed(r, w.currentData())
             )
+            self._wheel_guard.guard(kind)
             self.levels.setCellWidget(row, COL_KIND, kind)
             self._set_value_cell(row, level, values[row])
         self._filling = was
@@ -1089,11 +1145,51 @@ class DiagramWindow(QMainWindow):
         except Exception:
             logger.exception("Drawing the energy diagram failed")
             return
+        self._apply_zoom()
+
+    # ================================================================ zoom
+    def _apply_zoom(self) -> None:
+        """Size the canvas for the zoom; the figure is drawn at that many dpi."""
+        screen_dpi = SCREEN_DPI * self.zoom
+        # The Qt canvas multiplies the figure's original dpi by the screen's
+        # device pixel ratio; set both so a HiDPI screen stays sharp.
+        self.figure._original_dpi = screen_dpi
+        self.figure._set_dpi(screen_dpi * self.canvas.device_pixel_ratio, forward=False)
         style = self.diagram.style
         self.canvas.setFixedSize(
-            int(style.fig_width * SCREEN_DPI), int(style.fig_height * SCREEN_DPI)
+            max(1, round(style.fig_width * screen_dpi)),
+            max(1, round(style.fig_height * screen_dpi)),
         )
         self.canvas.draw_idle()
+
+    def set_zoom(self, zoom: float, anchor=None) -> None:
+        """Zoom the view, keeping the point under *anchor* (viewport pixels) in place."""
+        zoom = min(ZOOM_MAX, max(ZOOM_MIN, zoom))
+        if abs(zoom - self.zoom) < 1e-9:
+            return
+        bars = (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar())
+        viewport = self.scroll.viewport()
+        if anchor is None:
+            anchor = viewport.rect().center()
+        old = (bars[0].value() + anchor.x(), bars[1].value() + anchor.y())
+        ratio = zoom / self.zoom
+        self.zoom = zoom
+        self._apply_zoom()
+        bars[0].setValue(round(old[0] * ratio - anchor.x()))
+        bars[1].setValue(round(old[1] * ratio - anchor.y()))
+        self.statusBar().showMessage(f"Zoom {round(zoom * 100)}%", 2000)
+
+    def zoom_by(self, factor: float, anchor=None) -> None:
+        self.set_zoom(self.zoom * factor, anchor)
+
+    def zoom_to_fit(self) -> None:
+        style = self.diagram.style
+        size = self.scroll.viewport().size()
+        fit = min(
+            (size.width() - 4) / (style.fig_width * SCREEN_DPI),
+            (size.height() - 4) / (style.fig_height * SCREEN_DPI),
+        )
+        self.set_zoom(fit)
 
     def _hit(self, event):
         if self.rendered is None:

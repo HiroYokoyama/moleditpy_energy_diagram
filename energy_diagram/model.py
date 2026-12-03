@@ -49,6 +49,8 @@ KIND_TS = "ts"
 CONNECTORS = ["dashed", "dotted", "solid", "curve", "none"]
 ZERO_FIRST = "first"
 ZERO_NONE = "none"
+ZERO_EACH = "each"  # every pathway starts at 0 on its own first level
+ZEROS = (ZERO_FIRST, ZERO_EACH, ZERO_NONE)
 
 DEFAULT_COLORS = ["#1f3a93", "#c0392b", "#1e8449", "#7d3c98", "#b9770e", "#2e4053"]
 
@@ -294,7 +296,7 @@ class Style:
             out.input_unit = "kcal/mol"
         if out.display_unit not in PER_HARTREE:
             out.display_unit = "kcal/mol"
-        if out.zero not in (ZERO_FIRST, ZERO_NONE):
+        if out.zero not in ZEROS:
             out.zero = ZERO_FIRST
         if out.connector not in CONNECTORS:
             out.connector = "dashed"
@@ -376,13 +378,20 @@ class Diagram:
         """The level's energy in Hartree."""
         return evaluate(level.energy, self.compound_energies(), self.style.input_unit)
 
-    def zero_hartree(self) -> float:
+    def zero_hartree(self, pathway: Pathway | None = None) -> float:
+        """The energy put at 0, in Hartree.
+
+        With ZERO_EACH and a *pathway* given, that pathway's own first level
+        (shown or not); otherwise the first level of the first shown pathway.
+        """
         if self.style.zero == ZERO_NONE:
             return 0.0
-        for pathway in self.pathways:
-            if not pathway.visible:
-                continue
-            for level in pathway.levels:
+        if self.style.zero == ZERO_EACH and pathway is not None:
+            candidates = [pathway]
+        else:
+            candidates = [p for p in self.pathways if p.visible]
+        for candidate in candidates:
+            for level in candidate.levels:
                 try:
                     return self.absolute(level)
                 except ExpressionError:
@@ -396,9 +405,10 @@ class Diagram:
 
     def values(self) -> list[list[float | None]]:
         """Every level's axis value (None where it cannot be worked out)."""
-        zero = self.zero_hartree()
+        shared = self.zero_hartree()
         out = []
         for pathway in self.pathways:
+            zero = self.zero_hartree(pathway) if self.style.zero == ZERO_EACH else shared
             row = []
             for level in pathway.levels:
                 try:
