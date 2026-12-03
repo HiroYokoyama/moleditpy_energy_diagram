@@ -66,6 +66,7 @@ logger = logging.getLogger(__name__)
 TITLE = "Reaction Energy Diagram"
 FILE_FILTER = f"Energy diagrams (*{model.FILE_EXTENSION});;All files (*)"
 OUTPUT_FILTER = "Output files (*.out *.log *.txt);;All files (*)"
+OUTPUT_EXTENSIONS = (".out", ".log", ".txt")
 SCREEN_DPI = 100
 
 # Level table columns.
@@ -119,6 +120,7 @@ class DiagramWindow(QMainWindow):
         self._redraw_timer.setInterval(120)
         self._redraw_timer.timeout.connect(self.redraw)
         self._build()
+        self.setAcceptDrops(True)
         self.session.listeners.append(self._session_changed)
         self.refresh_all()
 
@@ -1355,6 +1357,59 @@ class DiagramWindow(QMainWindow):
         image = QImage.fromData(render.png_bytes(self.diagram, dpi=300), "PNG")
         QApplication.clipboard().setImage(image)
         self.statusBar().showMessage("Copied the diagram at 300 dpi.", 4000)
+
+    # ================================================================ drop
+    @staticmethod
+    def _dropped_paths(event) -> list:
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+
+    @staticmethod
+    def _droppable(path: str) -> bool:
+        lower = path.lower()
+        return lower.endswith(model.FILE_EXTENSION) or lower.endswith(OUTPUT_EXTENSIONS)
+
+    @staticmethod
+    def _accept_as_copy(event) -> bool:
+        # Never acceptProposedAction(): a Shift-drag from Explorer proposes a
+        # move, and accepting it would delete the original file.
+        if event.possibleActions() & Qt.DropAction.CopyAction:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return True
+        event.ignore()
+        return False
+
+    def dragEnterEvent(self, event) -> None:
+        if any(self._droppable(p) for p in self._dropped_paths(event)):
+            self._accept_as_copy(event)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        paths = [p for p in self._dropped_paths(event) if self._droppable(p)]
+        if not paths or not self._accept_as_copy(event):
+            return
+        self.drop_paths(paths)
+
+    def drop_paths(self, paths: list) -> None:
+        """A dropped .pmeedg opens; dropped output files become compounds."""
+        diagrams = [p for p in paths if p.lower().endswith(model.FILE_EXTENSION)]
+        outputs = [p for p in paths if not p.lower().endswith(model.FILE_EXTENSION)]
+        if diagrams and self.confirm_discard():
+            # One diagram at a time: the first one dropped.
+            self.open_path(diagrams[0])
+        added = [c for c in (self.add_output(p) for p in outputs) if c is not None]
+        if added:
+            self._fill_compounds()
+            self._refresh_values()
+            self._changed()
+            self.tabs.setCurrentIndex(1)
 
     # ================================================================ close
     def closeEvent(self, event) -> None:

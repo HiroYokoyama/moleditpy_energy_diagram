@@ -22,6 +22,8 @@ class FakeContext:
         self.windows = {}
         self.menu = {}
         self.openers = {}
+        self.drop_handlers = []
+        self.main_window = None
         self.save_handler = None
         self.load_handler = None
         self.reset_handlers = []
@@ -34,6 +36,9 @@ class FakeContext:
     def register_file_opener(self, extension, callback, priority=0):
         self.openers[extension] = callback
 
+    def register_drop_handler(self, callback, priority=0):
+        self.drop_handlers.append(callback)
+
     def register_save_handler(self, callback):
         self.save_handler = callback
 
@@ -44,7 +49,7 @@ class FakeContext:
         self.reset_handlers.append(callback)
 
     def get_main_window(self):
-        return None
+        return self.main_window
 
     def get_window(self, key):
         return self.windows.get(key)
@@ -374,6 +379,71 @@ def test_the_file_opener_opens_pmeedg_files(plugin, tmp_path):
     window = plugin.windows[energy_diagram.WINDOW_ID]
     assert window.diagram.pathways[0].levels[0].label == "Z"
     assert window.session.path == str(path)
+
+
+def test_the_drop_handler_takes_only_pmeedg_files(plugin, tmp_path):
+    assert len(plugin.drop_handlers) == 1
+    handle = plugin.drop_handlers[0]
+    assert handle(str(tmp_path / "x.mol")) is False
+    assert energy_diagram.WINDOW_ID not in plugin.windows
+    d = model.Diagram()
+    d.pathways[0].levels = [model.Level("D", "1")]
+    path = tmp_path / "D.PMEEDG"
+    path.write_text(json.dumps(d.to_dict()), encoding="utf-8")
+    assert handle(str(path)) is True
+    assert plugin.windows[energy_diagram.WINDOW_ID].diagram.pathways[0].levels[0].label == "D"
+
+
+def test_the_window_is_not_owned_by_the_main_window_but_closes_with_it(plugin, qapp):
+    from PySide6.QtWidgets import QMainWindow
+
+    class Main(QMainWindow):
+        refuse = False
+
+        def closeEvent(self, event):
+            if self.refuse:
+                event.ignore()
+            else:
+                event.accept()
+
+    main = Main()
+    main.show()
+    plugin.main_window = main
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    # An owned window always stays above its owner on Windows.
+    assert window.parent() is None
+    assert window.isVisible()
+
+    main.refuse = True
+    main.close()
+    qapp.processEvents()
+    assert main.isVisible() and window.isVisible()
+
+    main.refuse = False
+    main.close()
+    qapp.processEvents()
+    assert not main.isVisible() and not window.isVisible()
+
+
+def test_dropping_files_on_the_window(window, tmp_path, answers):
+    out = tmp_path / "ts1.out"
+    out.write_text(ORCA_G.format(g="-1.5"), encoding="utf-8")
+    window.drop_paths([str(out)])
+    assert [c.name for c in window.diagram.compounds] == ["ts1"]
+    assert window.tabs.currentIndex() == 1
+
+    d = model.Diagram()
+    d.pathways[0].levels = [model.Level("Q", "3")]
+    path = tmp_path / "q.pmeedg"
+    path.write_text(json.dumps(d.to_dict()), encoding="utf-8")
+    queue, _ = answers
+    queue.append(QMessageBox.StandardButton.Discard)
+    window.drop_paths([str(path)])
+    assert window.diagram.pathways[0].levels[0].label == "Q"
+    assert window.session.path == str(path)
+
+    assert window._droppable("A.LOG") and window._droppable("b.pmeedg")
+    assert not window._droppable("c.mol")
 
 
 def test_structure_from_the_loaded_molecule(plugin, answers):

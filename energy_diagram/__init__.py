@@ -14,7 +14,7 @@ import logging
 import os
 
 PLUGIN_NAME = "Reaction Energy Diagram"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Draw publication-quality reaction energy diagrams in a separate window: energies typed "
@@ -63,18 +63,47 @@ def open_window():
         return window
     from .window import DiagramWindow
 
-    parent = _context.get_main_window() if _context is not None else None
-    window = DiagramWindow(get_session(), context=_context, parent=parent)
-    # A separate top-level window beside the editor, not a child dialog.
-    from PySide6.QtCore import Qt
-
-    window.setWindowFlag(Qt.WindowType.Window, True)
+    # No parent: on Windows a window with an owner is always kept above it,
+    # so the diagram could never go behind the editor. Instead it follows the
+    # main window out when that one really closes.
+    window = DiagramWindow(get_session(), context=_context, parent=None)
+    _follow_main_window(window)
     if _context is not None:
         _context.register_window(WINDOW_ID, window)
     else:
         _window = window
     window.show()
     return window
+
+
+def _follow_main_window(window):
+    """Close *window* once the main window has closed (not when closing was cancelled)."""
+    main = _context.get_main_window() if _context is not None else None
+    if main is None:
+        return
+    from PySide6.QtCore import QEvent, QObject, QTimer
+
+    class _CloseWatcher(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Close:
+                # The main window may still refuse (unsaved changes, Cancel):
+                # look again once the close has been decided.
+                QTimer.singleShot(0, self._check)
+            return False
+
+        def _check(self):
+            try:
+                if not main.isVisible():
+                    window.close()
+            except RuntimeError:  # either C++ object already gone
+                pass
+
+    # A child of the diagram window: Qt drops the filter when the window goes.
+    main.installEventFilter(_CloseWatcher(window))
+
+
+def is_diagram_file(path) -> bool:
+    return isinstance(path, str) and path.lower().endswith(FILE_EXTENSION)
 
 
 def open_file(path):
@@ -84,6 +113,13 @@ def open_file(path):
         return True
     window.open_path(path)
     return True
+
+
+def handle_drop(path):
+    """Drop handler: a .pmeedg dropped on the main window opens in the diagram window."""
+    if not is_diagram_file(path):
+        return False
+    return open_file(path)
 
 
 def save_project_state():
@@ -132,6 +168,7 @@ def initialize(context):
     _context = context
     context.add_menu_action("Extensions/Reaction Energy Diagram...", open_window)
     context.register_file_opener(FILE_EXTENSION, open_file)
+    context.register_drop_handler(handle_drop, priority=100)
     context.register_save_handler(save_project_state)
     context.register_load_handler(load_project_state)
     # No document-reset handler on purpose: File > New must not clear the
