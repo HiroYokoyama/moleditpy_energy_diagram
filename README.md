@@ -3,6 +3,7 @@
 [![CI](https://github.com/HiroYokoyama/moleditpy_energy_diagram/actions/workflows/ci.yml/badge.svg)](https://github.com/HiroYokoyama/moleditpy_energy_diagram/actions/workflows/ci.yml)
 [![GitHub tag](https://img.shields.io/github/v/tag/HiroYokoyama/moleditpy_energy_diagram?label=version)](https://github.com/HiroYokoyama/moleditpy_energy_diagram/tags)
 [![GitHub Downloads](https://img.shields.io/github/downloads/HiroYokoyama/moleditpy_energy_diagram/total)](https://github.com/HiroYokoyama/moleditpy_energy_diagram/releases)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25158918.svg)](https://doi.org/10.5281/zenodo.25158918)
 
 ![Reaction Energy Diagram](img/main.png)
 
