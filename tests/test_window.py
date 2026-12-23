@@ -14,7 +14,10 @@ from PySide6.QtWidgets import QDoubleSpinBox, QMessageBox
 import energy_diagram
 from energy_diagram import model
 
-ORCA_G = "* O   R   C   A *\nFINAL SINGLE POINT ENERGY  -10.0\nFinal Gibbs free energy         ...   {g} Eh\n"
+ORCA_G = (
+    "* O   R   C   A *\nFINAL SINGLE POINT ENERGY  -10.0\n"
+    "Final Gibbs free energy         ...   {g} Eh\n****ORCA TERMINATED NORMALLY****\n"
+)
 
 
 class FakeContext:
@@ -29,6 +32,10 @@ class FakeContext:
         self.reset_handlers = []
         self.current_molecule = None
         self.current_file = None
+        self.modified = 0
+
+    def mark_project_modified(self):
+        self.modified += 1
 
     def add_menu_action(self, path, callback):
         self.menu[path] = callback
@@ -151,6 +158,63 @@ def test_compounds_feed_level_expressions(window, tmp_path, answers):
     window.cmb_quantity.setCurrentIndex(window.cmb_quantity.findData("H"))
     assert window.add_output(str(a)) is None
     assert "has no enthalpy" in answers[1][-1]
+
+
+def write_orca(path, g):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(ORCA_G.format(g=g), encoding="utf-8")
+    return str(path)
+
+
+def test_files_of_one_name_become_different_compounds(window, tmp_path, answers):
+    a = write_orca(tmp_path / "reactant" / "opt.out", "-1.0")
+    b = write_orca(tmp_path / "TS1" / "opt.out", "-2.0")
+    plus, minus = (
+        write_orca(tmp_path / f"int{c}.out", g) for c, g in (("+", "-3.0"), ("-", "-4.0"))
+    )
+    for path in (a, b, plus, minus):
+        window.add_output(path)
+    names = {c.name: c.energy for c in window.diagram.compounds}
+    assert len(names) == 4 and names["opt"] == -1.0 and names["opt_TS1"] == -2.0
+    assert sorted(names.values()) == [-4.0, -3.0, -2.0, -1.0]
+    write_orca(tmp_path / "TS1" / "opt.out", "-2.5")
+    assert window.add_output(b).name == "opt_TS1"
+    assert window.add_output(a).name == "opt"
+    assert [c.energy for c in window.diagram.compounds][:2] == [-1.0, -2.5]
+    assert len(window.diagram.compounds) == 4
+    assert str(tmp_path) not in json.dumps(window.diagram.to_dict())
+
+
+def test_a_compound_without_a_recorded_folder_is_asked_about(window, tmp_path, answers):
+    queue, seen = answers
+    path = write_orca(tmp_path / "opt.out", "-2.0")
+    window.diagram.compounds = [model.Compound("opt", -1.0, "ORCA G: opt.out")]
+    window.add_output(path)  # answered No
+    assert [c.energy for c in window.diagram.compounds] == [-1.0, -2.0]
+    assert "in a folder this diagram does not record" in seen[-1]
+    window.diagram.compounds = [model.Compound("opt", -1.0, "ORCA G: opt.out")]
+    queue.append(QMessageBox.StandardButton.Yes)
+    window.add_output(path)
+    window.add_output(path)
+    assert [c.energy for c in window.diagram.compounds] == [-2.0] and len(seen) == 2
+
+
+def test_a_typed_compound_is_not_overwritten_but_an_empty_one_is_filled(window, tmp_path, answers):
+    path = write_orca(tmp_path / "opt.out", "-2.0")
+    window.diagram.compounds = [model.Compound("opt", -1.0)]
+    window.add_output(path)
+    assert [c.energy for c in window.diagram.compounds] == [-1.0, -2.0]
+    window.diagram.compounds = [model.Compound("opt")]
+    window.add_output(path)
+    assert [c.energy for c in window.diagram.compounds] == [-2.0]
+
+
+def test_a_calculation_that_did_not_end_well_is_reported(window, tmp_path, answers):
+    path = tmp_path / "ts.out"
+    path.write_text(ORCA_G.format(g="-2.0").replace("NORMALLY", ""), encoding="utf-8")
+    compound = window.add_output(str(path))
+    assert compound.energy == -2.0 and compound.source.endswith("[no normal termination]")
+    assert "no normal termination" in answers[1][-1]
 
 
 def test_compound_table_edits_and_removal(window):
@@ -315,9 +379,12 @@ def test_initialize_registers_menu_opener_and_project_hooks(plugin):
     assert list(plugin.menu) == ["Extensions/Reaction Energy Diagram..."]
     assert list(plugin.openers) == [".pmeedg"]
     assert plugin.save_handler is not None and plugin.load_handler is not None
-    # File > New must not clear the diagram.
-    assert plugin.reset_handlers == []
     first = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    # File > New must not clear the diagram.
+    add_levels(first, "0", "7")
+    for reset in plugin.reset_handlers:
+        reset()
+    assert [lv.energy for lv in first.diagram.pathways[0].levels] == ["0", "7"]
     assert plugin.menu["Extensions/Reaction Energy Diagram..."]() is first
 
 
@@ -368,6 +435,78 @@ def test_project_load_fills_an_empty_diagram_and_asks_before_replacing(plugin, a
     plugin.load_handler({})
     plugin.load_handler({"diagram": {"format": "other"}})
     assert energy_diagram.get_session().diagram.pathways[0].levels[0].label == "Y"
+
+
+def stored(label, tick=True):
+    diagram = model.Diagram(store_in_project=tick)
+    diagram.pathways[0].levels = [model.Level(label, "3")]
+    return {"diagram": diagram.to_dict()}
+
+
+def test_a_project_keeps_its_diagram_when_another_one_stays_open(plugin, answers):
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    add_levels(window, "0", "4")
+    window.act_project.setChecked(True)
+    data = stored("X")
+    plugin.load_handler(data)  # answered No
+    assert len(window.diagram.pathways[0].levels) == 2
+    assert not window.act_project.isChecked()
+    assert plugin.save_handler() == data
+    # Ticking the open one puts it in the project instead.
+    window.act_project.setChecked(True)
+    assert len(plugin.save_handler()["diagram"]["pathways"][0]["levels"]) == 2
+
+
+def test_a_kept_diagram_goes_with_its_project(plugin, answers):
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    add_levels(window, "0", "4")
+    plugin.load_handler(stored("X"))  # answered No
+    plugin.reset_handlers[0]()
+    assert plugin.save_handler() == {}
+
+
+def test_the_diagram_of_one_project_is_not_written_into_the_next(plugin, monkeypatch, answers):
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    data = stored("X")
+    plugin.load_handler(data)
+    set_cell(window, 0, 0, "Y")
+    window.undo()
+    plugin.reset_handlers[0]()
+    assert window.diagram.pathways[0].levels[0].label == "X"
+    assert not window.act_project.isChecked()
+    window.redo()  # the steps before File > New do not bring the tick back
+    window.undo()
+    assert plugin.save_handler() == {}
+    plugin.load_handler(data)  # the same diagram again: nothing to ask
+    assert answers[1] == [] and window.act_project.isChecked()
+    # A restart closes the project as well.
+    monkeypatch.setattr(energy_diagram, "_session", None)
+    assert plugin.save_handler() == {}
+
+
+def test_a_tick_not_saved_yet_survives_opening_other_files(plugin):
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    add_levels(window, "0", "4")
+    window.act_project.setChecked(True)
+    plugin.reset_handlers[0]()
+    assert plugin.save_handler() != {}
+    plugin.reset_handlers[0]()
+    assert plugin.save_handler() == {}
+
+
+def test_edits_of_a_stored_diagram_mark_the_project_modified(plugin, answers):
+    window = plugin.menu["Extensions/Reaction Energy Diagram..."]()
+    add_levels(window, "0", "4")
+    assert plugin.modified == 0  # not in the project
+    answers[0].append(QMessageBox.StandardButton.Yes)
+    plugin.load_handler(stored("X"))
+    before = plugin.modified
+    for step in (lambda: add_levels(window, "5"), window.undo, window.redo):
+        step()
+        assert plugin.modified > before
+        before = plugin.modified
+    window.act_project.setChecked(False)
+    assert plugin.modified > before
 
 
 def test_the_file_opener_opens_pmeedg_files(plugin, tmp_path):

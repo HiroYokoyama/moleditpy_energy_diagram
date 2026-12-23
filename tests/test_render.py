@@ -308,6 +308,38 @@ def test_structure_parts(smiles, parts):
     assert render.structure_parts(smiles) == parts
 
 
+@pytest.mark.parametrize("dpi", [72, 100, 200])
+def test_structures_have_the_size_asked_for_at_any_resolution(dpi):
+    pytest.importorskip("rdkit")
+    d = sample(show_structures=True, structure_size=0.6)
+    d.pathways[0].levels[0].smiles = "C1CCCCC1"
+    d.pathways[0].levels[2].smiles = "CCCCCCCC + O"
+    figure = Figure(dpi=dpi)
+    rendered = render.render(d, figure)
+    drawings = [x.artist.offsetbox for x in rendered.draggables if x.item == "structure"]
+    if not drawings:
+        pytest.skip("RDKit cannot draw PNGs here (no Cairo)")
+    renderer = figure._get_renderer()
+    assert drawings[0].get_window_extent(renderer).width == pytest.approx(0.6 * dpi, rel=0.02)
+    octane = drawings[1].get_children()[0]
+    assert octane.get_window_extent(renderer).width == pytest.approx(0.6 * dpi, rel=0.02)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([-1471520.0, -1471515.0, -1471510.0], ["−1471520", "−1471515", "−1471510"]),
+        ([-2500.1236, -2500.1234, -2500.1232], ["−2500.1236", "−2500.1234", "−2500.1232"]),
+        ([-0.5, 0.0, 0.5, 1.0], ["−0.5", "0", "0.5", "1"]),
+        ([-20.0, 0.0, 20.0], ["−20", "0", "20"]),
+        ([0.25], ["0.25"]),
+        ([], []),
+    ],
+)
+def test_axis_numbers_keep_the_digits_that_differ(values, expected):
+    assert render.tick_labels(values) == expected
+
+
 def test_several_molecules_are_drawn_with_a_plus():
     pytest.importorskip("rdkit")
     from matplotlib.offsetbox import HPacker, TextArea

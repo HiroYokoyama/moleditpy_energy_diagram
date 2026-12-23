@@ -96,6 +96,7 @@ class Compound:
     name: str = ""
     energy: float | None = None  # Hartree
     source: str = ""
+    file_id: str = ""  # which output file it was read from (parsers.file_id)
 
     @classmethod
     def from_dict(cls, data):
@@ -476,7 +477,7 @@ class Diagram:
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<number>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
-    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<name>[^\W\d]\w*)"
     r"|\{(?P<braced>[^{}]+)\}"
     r"|(?P<op>[-+*()]))"
 )
@@ -667,7 +668,9 @@ def layout(diagram: Diagram, curve_points: int = 40) -> Layout:
             # crosses the TS value; each pathway gets its own lane.
             arrow_dx = BARRIER_GAP + BARRIER_LANE * lane
             for a, b in zip(placed, placed[1:]):
-                if b.kind == KIND_TS and a.kind != KIND_TS:
+                # Only from the level right before: with that one missing, an arrow
+                # from an earlier minimum would show another barrier.
+                if b.kind == KIND_TS and a.kind != KIND_TS and a.index == b.index - 1:
                     barriers.append((p_index, b.index, b.x1 + arrow_dx, a.y, b.y, a.x1))
         lane += 1
     if levels:

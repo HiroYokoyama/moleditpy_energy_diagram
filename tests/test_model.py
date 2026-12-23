@@ -60,6 +60,12 @@ def test_braces_name_anything():
     assert model.evaluate("{Pd(PPh3)2 + L}", {"Pd(PPh3)2 + L": -5.0}, "Hartree") == -5.0
 
 
+def test_compound_names_in_any_script():
+    assert (
+        model.evaluate("遷移 - caf\u00e9_2", {"遷移": -1.0, "caf\u00e9_2": -3.0}, "Hartree") == 2.0
+    )
+
+
 def test_units_round_trip():
     for unit in model.UNITS:
         assert model.convert(
@@ -165,6 +171,12 @@ def test_barriers_from_the_minimum_before_each_ts():
     # The arrow stands just right of the TS bar; the guide starts at the minimum.
     _, _, x, _, _, x_from = barriers[0]
     assert x == pytest.approx(1.3 + model.BARRIER_GAP) and x_from == pytest.approx(0.3)
+
+
+def test_no_barrier_when_the_level_before_the_ts_has_no_energy():
+    d = diagram(0, "missing", 20, kinds=[model.KIND_MIN, model.KIND_MIN, model.KIND_TS])
+    d.style.show_barriers = True
+    assert model.layout(d).barriers == []
 
 
 def test_each_pathway_gets_its_own_barrier_lane():

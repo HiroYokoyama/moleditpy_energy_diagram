@@ -25,6 +25,9 @@ class Session:
         self.path = ""
         self.dirty = False
         self.last_dir = ""
+        # The diagram's "store in project" tick has been read from or written to a
+        # project, so it goes when that project does.
+        self.in_project = False
         self.listeners = []
         self._restore()
         self._reset_history()
@@ -93,6 +96,20 @@ class Session:
     def new(self) -> None:
         self.replace(model.Diagram())
 
+    def set_in_project(self, value: bool) -> None:
+        if value != self.in_project:
+            self.in_project = value
+            self._autosave()
+
+    def leave_project(self) -> None:
+        """Take the "store in project" tick off, in the undo steps too; the diagram stays."""
+        self.in_project = False
+        self.diagram.store_in_project = False
+        for snapshot in (self._current, *self._undo, *self._redo):
+            snapshot["store_in_project"] = False
+        self._autosave()
+        self._notify()
+
     def _notify(self) -> None:
         for listener in list(self.listeners):
             try:
@@ -157,6 +174,8 @@ class Session:
         path = saved.get("path", "")
         self.path = path if isinstance(path, str) else ""
         self.dirty = bool(saved.get("dirty", False))
+        if saved.get("in_project") is True:
+            self.diagram.store_in_project = False  # that project is not open any more
 
     def _autosave(self) -> None:
         if not self.settings_path:
@@ -167,6 +186,7 @@ class Session:
             "diagram": self.diagram.to_dict(),
             "path": self.path,
             "dirty": self.dirty,
+            "in_project": self.in_project,
         }
         try:
             tmp = self.settings_path + ".tmp"

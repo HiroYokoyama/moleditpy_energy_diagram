@@ -157,12 +157,13 @@ def fragment_image(smiles: str):
     return image
 
 
-def structure_box(smiles: str, size: float, dpi: float, plus_style: dict):
+def structure_box(smiles: str, size: float, plus_style: dict):
     """The drawing of a level's structure and its height in points, or None.
 
     One molecule fills a square ``size`` points wide. Several, written
     ``A + B``, are drawn on one scale with a "+" between them; the largest
-    one gets ``size`` points on its longer side.
+    one gets ``size`` points on its longer side. OffsetImage scales with the
+    dpi of the figure by itself: a zoom of 1 draws one point per pixel.
     """
     from matplotlib.offsetbox import HPacker, TextArea
 
@@ -171,18 +172,18 @@ def structure_box(smiles: str, size: float, dpi: float, plus_style: dict):
         image = structure_image(parts[0] if parts else smiles)
         if image is None:
             return None
-        return OffsetImage(image, zoom=size / 72.0 * dpi / image.shape[1]), size
+        return OffsetImage(image, zoom=size / image.shape[1]), size
     images = [fragment_image(part) for part in parts]
     if any(image is None for image in images):
         return None
     longest = max(max(image.shape[:2]) for image in images)
-    zoom = size / 72.0 * dpi / longest
+    zoom = size / longest
     children = []
     for i, image in enumerate(images):
         if i:
             children.append(TextArea("+", textprops=plus_style))
         children.append(OffsetImage(image, zoom=zoom))
-    height = max(image.shape[0] for image in images) * zoom * 72.0 / dpi
+    height = max(image.shape[0] for image in images) * zoom
     return HPacker(children=children, align="center", pad=0, sep=3), height
 
 
@@ -368,7 +369,7 @@ def _render(diagram: model.Diagram, figure) -> Rendered:
         if style.show_structures and level.show_structure and level.smiles:
             plus_style = text_style(style, "label", g.color)
             plus_style["fontsize"] = style.label_size * 1.3
-            drawing = structure_box(level.smiles, structure_points, figure.dpi, plus_style)
+            drawing = structure_box(level.smiles, structure_points, plus_style)
             if drawing is not None:
                 content, height = drawing
                 lift = label_lift + style.label_size * 1.6 + height / 2
@@ -541,7 +542,7 @@ def _axes(ax, style: model.Style, low: float, high: float) -> None:
         ax.set_ylabel(axis_title(style), **title)
         ax.set_yticks(ticks(style, low, high))
         tick = text_style(style, "tick")
-        labels = [f"{v:g}".replace("-", "−") for v in ax.get_yticks()]
+        labels = tick_labels(ax.get_yticks())
         ax.set_yticklabels(labels, **tick)
         ax.tick_params(
             axis="y",
@@ -566,6 +567,28 @@ def ticks(style: model.Style, low: float, high: float) -> list:
         values = AutoLocator().tick_values(low, high)
     span = high - low
     return [float(v) for v in values if low - 1e-9 * span <= v <= high + 1e-9 * span]
+
+
+def tick_labels(values) -> list:
+    """The axis numbers, with as many decimals as the distance between them needs."""
+    values = [float(v) for v in values]
+    step = min((b - a for a, b in zip(values, values[1:])), default=0.0)
+    decimals = 0
+    if step > 0:
+        while decimals < 10 and abs(round(step, decimals) - step) > 1e-3 * step:
+            decimals += 1
+        # The ticks may start between multiples of the step.
+        while decimals < 10 and any(abs(round(v, decimals) - v) > 1e-3 * step for v in values):
+            decimals += 1
+    else:
+        decimals = 6
+    out = []
+    for value in values:
+        text = f"{value:.{decimals}f}"
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        out.append("0" if text == "-0" else text.replace("-", "−"))
+    return out
 
 
 def _legend(ax, diagram: model.Diagram) -> None:
