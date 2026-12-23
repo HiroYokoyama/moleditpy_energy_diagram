@@ -21,7 +21,8 @@ MoleditPy never clears it, so values can be gathered across many output files.
 
 - **Compounds**: energies in Hartree, read from ORCA, Gaussian and GAMESS output files
   (electronic energy *E*, enthalpy *H* or Gibbs free energy *G*; the last value in the
-  file is used). **From Open Document** reads the output file MoleditPy has open. Reading
+  file is used, at the job's own level: MP2, CCSD(T), double hybrid, ONIOM or G4 rather
+  than the SCF energy, and the Source column names it). **From Open Document** reads the output file MoleditPy has open. Reading
   a file again updates the compound with the same name. Energies can also be typed.
 - **From Result Analyzer**: when the ORCA, Gaussian or GAMESS Result Analyzer plugin is
   installed, pick any value it has read from the open output file: final SCF energy,

@@ -8,5 +8,5 @@ authors:
 repository-code: "https://github.com/HiroYokoyama/moleditpy_energy_diagram"
 license: LGPL-3.0-or-later
 doi: 10.5281/zenodo.25158918
-version: "0.3.2"
-date-released: "2026-12-14"
+version: "0.3.3"
+date-released: "2026-12-23"
