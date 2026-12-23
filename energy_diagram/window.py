@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -627,15 +628,20 @@ class DiagramWindow(QMainWindow):
     # ============================================================ refreshing
     def _session_changed(self) -> None:
         self._update_title()
+        was, self._filling = self._filling, True
+        self.act_project.setChecked(self.diagram.store_in_project)
+        self._filling = was
         self.act_undo.setEnabled(self.session.can_undo())
         self.act_redo.setEnabled(self.session.can_redo())
 
     def undo(self) -> None:
         if self.session.undo():
+            self._mark_project()
             self.refresh_all()
 
     def redo(self) -> None:
         if self.session.redo():
+            self._mark_project()
             self.refresh_all()
 
     def refresh_all(self) -> None:
@@ -646,7 +652,6 @@ class DiagramWindow(QMainWindow):
             self._fill_levels()
             self._fill_compounds()
             self._fill_style()
-            self.act_project.setChecked(self.diagram.store_in_project)
         finally:
             self._filling = False
         self._session_changed()
@@ -656,8 +661,14 @@ class DiagramWindow(QMainWindow):
         name = os.path.basename(self.session.path) if self.session.path else "Untitled"
         self.setWindowTitle(f"{TITLE} - {name}{'*' if self.session.dirty else ''}")
 
+    def _mark_project(self) -> None:
+        """Tell MoleditPy that the project holds an older diagram than the open one."""
+        if self.context is not None and (self.diagram.store_in_project or self.session.in_project):
+            self.context.mark_project_modified()
+
     def _changed(self, redraw: bool = True, merge: str = "") -> None:
         self.session.changed(merge)
+        self._mark_project()
         if redraw:
             self._redraw_timer.start()
 
@@ -1051,26 +1062,72 @@ class DiagramWindow(QMainWindow):
             self._refresh_values()
             self._changed()
 
-    def _put_compound(self, name: str, energy: float, source: str) -> model.Compound:
-        existing = next((c for c in self.diagram.compounds if c.name == name), None)
+    def _put_compound(self, name: str, energy: float, source: str, path: str) -> model.Compound:
+        """Add a compound, or update the one read from the same file before.
+
+        A compound of the same name from another file is left alone: levels use it.
+        """
+        file_id = parsers.file_id(path)
+        folder = parsers.compound_name(os.path.basename(os.path.dirname(os.path.abspath(path))))
+        ours = re.compile(rf"{re.escape(name)}(_{re.escape(folder)})?(_\d+)?")
+        existing = next(
+            (
+                c
+                for c in self.diagram.compounds
+                if c.file_id == file_id and (c.name == name or ours.fullmatch(c.name))
+            ),
+            None,
+        )
+        taken = next((c for c in self.diagram.compounds if c.name == name), None)
+        if existing is None and taken is not None:
+            if taken.energy is None or self._same_file_unrecorded(taken, path):
+                existing = taken
+            else:
+                wanted, name = name, self._unique_name(f"{name}_{folder}")
+                self.statusBar().showMessage(
+                    f"“{wanted}” is another file's or typed; added as “{name}”.", 10000
+                )
         if existing is not None:
             # Reading the same file again updates its value in place, so the
             # levels that name it follow a re-run calculation.
-            existing.energy, existing.source = energy, source
+            existing.energy, existing.source, existing.file_id = energy, source, file_id
             return existing
-        compound = model.Compound(name=name, energy=energy, source=source)
+        compound = model.Compound(name=name, energy=energy, source=source, file_id=file_id)
         self.diagram.compounds.append(compound)
         return compound
+
+    def _same_file_unrecorded(self, compound: model.Compound, path: str) -> bool:
+        """Ask about a compound from a version that kept only the name of its file."""
+        base = os.path.basename(path)
+        if compound.file_id or not compound.source.endswith(f": {base}"):
+            return False
+        answer = QMessageBox.question(
+            self,
+            TITLE,
+            f"The compound “{compound.name}” was read from a file named {base}, in a folder this "
+            "diagram does not record.\n"
+            f"Is it this file, and should its energy be updated?\n\n{path}\n\n"
+            "With No, the file is added as another compound.",
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def add_output(self, path: str) -> model.Compound | None:
         """One compound from an output file, with the quantity chosen."""
         quantity = self.cmb_quantity.currentData()
         try:
-            energy, source = parsers.read_energy(path, quantity)
+            energy, source, problem = parsers.read_energy(path, quantity)
         except (parsers.OutputError, OSError) as exc:
             QMessageBox.warning(self, TITLE, str(exc))
             return None
-        compound = self._put_compound(parsers.compound_name(path), energy, source)
+        if problem:
+            QMessageBox.warning(
+                self,
+                TITLE,
+                f"{os.path.basename(path)}: {problem}.\n"
+                "Its energy was added, but check the calculation before using it. The Source "
+                "column carries this note.",
+            )
+        compound = self._put_compound(parsers.compound_name(path), energy, source, path)
         self.session.last_dir = os.path.dirname(path)
         return compound
 
@@ -1126,7 +1183,9 @@ class DiagramWindow(QMainWindow):
 
     def add_analyzer_values(self, chosen) -> list:
         """Add or update one compound per (name, Value) pair."""
-        added = [self._put_compound(name, v.energy, v.source()) for name, v in chosen]
+        added = [
+            self._put_compound(name, v.energy, v.source(), v.result.path) for name, v in chosen
+        ]
         if added:
             self._fill_compounds()
             self._refresh_values()
@@ -1369,6 +1428,7 @@ class DiagramWindow(QMainWindow):
     def new_diagram(self) -> None:
         if self.confirm_discard():
             self.session.new()
+            self._mark_project()
             self.refresh_all()
 
     def open_dialog(self) -> None:
@@ -1386,6 +1446,7 @@ class DiagramWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, TITLE, f"Could not open {os.path.basename(path)}:\n{exc}")
             return False
+        self._mark_project()
         self.refresh_all()
         return True
 

@@ -9,8 +9,10 @@ analyzers use for the same programs.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import unicodedata
 
 KCAL_PER_HARTREE = 627.5094740631
 
@@ -25,7 +27,8 @@ QUANTITIES = {
 
 _FLOAT = r"(-?\d+\.\d+(?:[eEdD][-+]?\d+)?)"
 
-_ORCA_E = re.compile(r"^\s*FINAL SINGLE POINT ENERGY\s+" + _FLOAT)
+# A wave function that is not converged is noted on this line, before or after the number.
+_ORCA_E = re.compile(r"^\s*FINAL SINGLE POINT ENERGY\s+(?:\([^()]*\)\s*)?" + _FLOAT)
 _ORCA_H = re.compile(r"^\s*Total Enthalpy\s+\.\.\.\s+" + _FLOAT + r"\s+Eh")
 _ORCA_G = re.compile(r"^\s*Final Gibbs free energy\s+\.\.\.\s+" + _FLOAT + r"\s+Eh")
 
@@ -87,6 +90,41 @@ _GAMESS_NUMERICAL_HESSIAN = re.compile(r"^\s*METHOD=(?:SEMINUM|NUMERIC|FULLNUM)\
 _GAMESS_PATH = re.compile(r"\bRUNTYP\s*=\s*(?:IRC|DRC|MD|MEX|SURFACE)\b")
 _GAMESS_THERMO = re.compile(r"THERMOCHEMISTRY AT T=")
 _GAMESS_ROW = re.compile(r"^\s*TOTAL\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)")
+
+
+# What the programs print about how a calculation went, by program:
+# (normal end, SCF failed, SCF converged, geometry failed, geometry converged).
+# An SCF note stands before the energy it belongs to.
+_ENDINGS = {
+    "ORCA": (
+        re.compile(r"ORCA TERMINATED NORMALLY"),
+        re.compile(
+            r"SCF NOT CONVERGED|FINAL SINGLE POINT ENERGY.*not fully converged", re.IGNORECASE
+        ),
+        re.compile(r"SCF CONVERGED AFTER", re.IGNORECASE),
+        re.compile(r"OPTIMIZATION DID NOT CONVERGE", re.IGNORECASE),
+        re.compile(r"HURRAY|OPTIMIZATION HAS CONVERGED", re.IGNORECASE),
+    ),
+    "Gaussian": (
+        re.compile(r"^ Normal termination of Gaussian"),
+        re.compile(r"Convergence criterion not met"),
+        None,
+        re.compile(r"^\s*Optimization stopped\."),
+        re.compile(r"Optimization completed\.|Stationary point found"),
+    ),
+    "GAMESS": (
+        re.compile(r"EXECUTION OF GAMESS TERMINATED NORMALLY"),
+        re.compile(r"SCF IS UNCONVERGED"),
+        None,
+        re.compile(r"FAILURE TO LOCATE STATIONARY POINT|GEOMETRY SEARCH IS NOT CONVERGED"),
+        re.compile(r"EQUILIBRIUM GEOMETRY LOCATED|SADDLE POINT LOCATED"),
+    ),
+}
+_ENERGY_LINES = {"ORCA": _ORCA_E, "Gaussian": _GAUSSIAN_E, "GAMESS": _GAMESS_E}
+_JOB_STARTS = re.compile(
+    r"Entering Gaussian System|Proceeding to internal job step|GAMESS VERSION|"
+    r"GEOMETRY OPTIMIZATION CYCLE"
+)
 
 
 class OutputError(ValueError):
@@ -286,7 +324,9 @@ def _read_gamess_job(job: list[str]) -> tuple[dict[str, tuple[float, str]], str]
         elif match := _GAMESS_E.match(line):
             skip = first_only and seen
             seen = True
-            if not skip and not level:
+            if not float(match.group(2)):
+                energy = None  # GAMESS prints 0 for an SCF that did not converge
+            elif not skip and not level:
                 energy = _number(match.group(2)), match.group(1)
         elif match := (_GAMESS_SCS if scs else _GAMESS_MP2).match(line) or _GAMESS_CC.match(line):
             if not skip and level:
@@ -340,14 +380,47 @@ def energies(lines: list[str]) -> tuple[str, dict[str, float]]:
     return program, {k: found[k][0] for k in QUANTITIES if k in found}
 
 
-def read_energy(path: str, quantity: str = QUANTITY_E) -> tuple[float, str]:
-    """(Hartree, description) of one quantity from an output file.
+def problem(program: str, lines: list[str]) -> str:
+    """Why the last calculation in the file cannot be trusted, or "" if nothing says so."""
+    normal, scf_failed, scf_converged, geometry_failed, geometry_converged = _ENDINGS[program]
+    ended = scf_noted = bad_scf = bad_geometry = False
+    for line in lines:
+        if normal.search(line):
+            ended = True
+        elif geometry_failed.search(line):
+            bad_geometry = True
+        elif geometry_converged.search(line):
+            bad_geometry = False
+        elif scf_converged is not None and scf_converged.search(line):
+            scf_noted = False
+        elif match := _JOB_STARTS.search(line):
+            ended = False
+            if match.group() in ("Entering Gaussian System", "GAMESS VERSION"):
+                bad_geometry = False  # another output in the same file
+        elif scf_failed.search(line):
+            scf_noted = True
+        if _ENERGY_LINES[program].match(line):
+            ended, bad_scf, scf_noted = False, scf_noted, False
+    found = []
+    if bad_scf or scf_noted:
+        found.append("SCF not converged")
+    if bad_geometry:
+        found.append("geometry not converged")
+    if not ended:
+        found.append("no normal termination")
+    return ", ".join(found)
 
-    The description names the method where the output does.
+
+def read_energy(path: str, quantity: str = QUANTITY_E) -> tuple[float, str, str]:
+    """(Hartree, description, problem) of one quantity from an output file.
+
+    The description names the method where the output does, and the problem
+    (see ``problem``) of a calculation that did not end well.
     """
     with open(path, encoding="utf-8", errors="replace") as handle:
         lines = handle.read().splitlines()
     program, found, missing = _read(lines)
+    trouble = problem(program, lines)
     if quantity not in found:
         name = os.path.basename(path)
         if missing:
@@ -357,16 +430,25 @@ def read_energy(path: str, quantity: str = QUANTITY_E) -> tuple[float, str]:
         have = ", ".join(QUANTITIES[k] for k in QUANTITIES if k in found) or "no energy"
         raise OutputError(
             f"{name} ({program}) has no {QUANTITIES[quantity].lower()}; it has {have}."
+            + (f" ({trouble})" if trouble else "")
         )
     value, method = found[quantity]
     kind = f"{quantity} ({method})" if method else quantity
-    return value, f"{program} {kind}: {os.path.basename(path)}"
+    source = f"{program} {kind}: {os.path.basename(path)}"
+    return value, f"{source} [{trouble}]" if trouble else source, trouble
+
+
+def file_id(path: str) -> str:
+    """Tells files apart without writing the folders of this computer into a diagram."""
+    full = os.path.normcase(os.path.realpath(path))
+    return hashlib.sha256(full.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def compound_name(path: str) -> str:
     """A name usable in level expressions without braces where possible."""
     stem = os.path.splitext(os.path.basename(path))[0]
-    name = re.sub(r"[^A-Za-z0-9_]", "_", stem)
+    # Composed characters: a decomposed accent or voicing mark is not a letter.
+    name = re.sub(r"\W", "_", unicodedata.normalize("NFC", stem))
     if not name or name[0].isdigit():
         name = "c_" + name
     return name

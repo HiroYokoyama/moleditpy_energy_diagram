@@ -14,7 +14,7 @@ import logging
 import os
 
 PLUGIN_NAME = "Reaction Energy Diagram"
-PLUGIN_VERSION = "0.3.3"
+PLUGIN_VERSION = "0.3.4"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Draw publication-quality reaction energy diagrams in a separate window: energies typed "
@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 _context = None
 _session = None
 _window = None
+_kept = None  # the open project's diagram while another one is in the window
 
 
 def get_session():
@@ -124,13 +125,26 @@ def handle_drop(path):
 
 def save_project_state():
     session = get_session()
-    if not session.diagram.store_in_project or session.diagram.is_empty():
-        return {}
+    stored = session.diagram.store_in_project and not session.diagram.is_empty()
+    session.set_in_project(stored)
+    if not stored:
+        return {} if _kept is None else {"diagram": _kept}
     return {"diagram": session.diagram.to_dict()}
+
+
+def reset_project_state():
+    """Another document: the diagram stays open but no longer belongs to a project."""
+    global _kept
+    _kept = None
+    session = get_session()
+    if session.in_project:
+        session.leave_project()
 
 
 def load_project_state(data):
     """Take a diagram stored in a project, without silently replacing work."""
+    global _kept
+    _kept = None
     if not isinstance(data, dict) or not isinstance(data.get("diagram"), dict):
         return
     from .model import Diagram
@@ -139,15 +153,26 @@ def load_project_state(data):
         incoming = Diagram.from_dict(data["diagram"])
     except ValueError as exc:
         logger.warning("%s: the project's diagram was not loaded: %s", PLUGIN_NAME, exc)
+        _kept = data["diagram"]
         return
     session = get_session()
     current = session.diagram
-    if not current.is_empty() and current.to_dict() != incoming.to_dict() and not _ask_replace():
+    if not current.is_empty() and not _same(current, incoming) and not _ask_replace():
+        # The project keeps its own diagram, and the open one stays out of it
+        # until the user ticks "store in project" again.
+        _kept = data["diagram"]
+        session.leave_project()
         return
     session.replace(incoming, path="", dirty=False)
+    session.set_in_project(True)
     window = _context.get_window(WINDOW_ID) if _context is not None else _window
     if window is not None:
         window.refresh_all()
+
+
+def _same(a, b) -> bool:
+    """Equal diagrams, whether or not they are stored in a project."""
+    return {**a.to_dict(), "store_in_project": True} == {**b.to_dict(), "store_in_project": True}
 
 
 def _ask_replace() -> bool:
@@ -158,7 +183,8 @@ def _ask_replace() -> bool:
         parent,
         PLUGIN_NAME,
         "This project contains an energy diagram. Replace the diagram that is open now?\n"
-        "(Save the open one first if you want to keep it.)",
+        "(Save the open one first if you want to keep it. With No, the project keeps its own "
+        "diagram.)",
     )
     return answer == QMessageBox.StandardButton.Yes
 
@@ -171,5 +197,6 @@ def initialize(context):
     context.register_drop_handler(handle_drop, priority=100)
     context.register_save_handler(save_project_state)
     context.register_load_handler(load_project_state)
-    # No document-reset handler on purpose: File > New must not clear the
-    # diagram (energies are gathered across several documents).
+    # File > New does not clear the diagram (energies are gathered across several
+    # documents), but it takes it out of the project that was open.
+    context.register_document_reset_handler(reset_project_state)

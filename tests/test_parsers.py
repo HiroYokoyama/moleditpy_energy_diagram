@@ -19,6 +19,8 @@ Total Enthalpy                    ...   -192.80653710 Eh
 Final Gibbs free energy         ...   -192.84077533 Eh
 """
 
+ORCA_END = "                             ****ORCA TERMINATED NORMALLY****\n"
+
 GAUSSIAN = """
  Entering Gaussian System, Link 0=g16
  SCF Done:  E(RB3LYP) =  -232.248600000     A.U. after   10 cycles
@@ -69,8 +71,10 @@ def test_gamess_adds_the_kcal_table_to_the_last_energy():
 
 def test_a_single_point_has_no_free_energy(tmp_path):
     path = tmp_path / "sp.out"
-    path.write_text("* O   R   C   A *\nFINAL SINGLE POINT ENERGY   -1.5\n", encoding="utf-8")
-    assert parsers.read_energy(str(path), "E") == (-1.5, "ORCA E: sp.out")
+    path.write_text(
+        "* O   R   C   A *\nFINAL SINGLE POINT ENERGY   -1.5\n" + ORCA_END, encoding="utf-8"
+    )
+    assert parsers.read_energy(str(path), "E") == (-1.5, "ORCA E: sp.out", "")
     with pytest.raises(
         parsers.OutputError, match=r"has no gibbs free energy \(g\); it has Electronic energy"
     ):
@@ -96,7 +100,14 @@ def test_fortran_exponents():
 
 @pytest.mark.parametrize(
     ("path", "name"),
-    [("/x/TS-1 (opt).out", "TS_1__opt_"), ("2-butene.log", "c_2_butene"), ("cat.out", "cat")],
+    [
+        ("/x/TS-1 (opt).out", "TS_1__opt_"),
+        ("2-butene.log", "c_2_butene"),
+        ("cat.out", "cat"),
+        ("遷移.out", "遷移"),
+        ("cafe\u0301.out", "caf\u00e9"),
+        ("int+.out", "int_"),
+    ],
 )
 def test_compound_names_fit_expressions(path, name):
     assert parsers.compound_name(path) == name
@@ -154,7 +165,7 @@ def g16_step(route, text):
 def read(tmp_path, text, quantity="E"):
     path = tmp_path / "job.log"
     path.write_text(text, encoding="utf-8")
-    return parsers.read_energy(str(path), quantity)
+    return parsers.read_energy(str(path), quantity)[:2]
 
 
 @pytest.mark.parametrize(
@@ -314,8 +325,11 @@ GMS_THERMO = """     THERMOCHEMISTRY AT T=  298.15 K
 """
 
 
+GMS_END = " EXECUTION OF GAMESS TERMINATED NORMALLY Wed Dec 23 00:31:46 2026\n"
+
+
 def gms(mplevl, cctyp, *parts):
-    return GMS + GMS_LEVEL.format(mplevl, cctyp) + "".join(parts)
+    return GMS + GMS_LEVEL.format(mplevl, cctyp) + "".join(parts) + GMS_END
 
 
 def gms_mp2(scf, mp2):
@@ -349,7 +363,7 @@ LOCATED = "      ***** EQUILIBRIUM GEOMETRY LOCATED *****\n"
 def test_gamess_correlated_hessian(tmp_path, text, energy, method):
     # The hessian repeats the method at displaced geometries.
     text += gms_mp2(-76.0104153733, -76.1965) if method == "MP2" else gms_cc(-76.0103, -76.2074)
-    text += GMS_THERMO
+    text += GMS_THERMO + GMS_END
     assert read(tmp_path, text) == (energy, f"GAMESS E ({method}): job.log")
     value, source = read(tmp_path, text, "G")
     assert value == pytest.approx(energy + 2.384 / parsers.KCAL_PER_HARTREE, abs=1e-9)
@@ -423,6 +437,91 @@ def test_gamess_raman_energies_in_an_electric_field_are_left_out():
     scf = " FINAL RHF ENERGY IS      {} AFTER   8 ITERATIONS\n"
     text = gms(0, "NONE", first, scf.format("-76.0107465155"), scf.format("-76.0124996048"))
     assert parsers.energies(lines(text))[1] == {"E": -76.0107465155}
+
+
+SP = "FINAL SINGLE POINT ENERGY      -1.5\n"
+G16_SCF = " SCF Done:  E(RHF) =  -76.0     A.U. after   10 cycles\n"
+G16_LINK1 = " Link1:  Proceeding to internal job step number  2.\n"
+G16_STOPPED = " Optimization stopped.\n    -- Number of steps exceeded,  NStep=   3\n"
+GMS_SCF = " FINAL RHF ENERGY IS      -76.0105000000 AFTER  11 ITERATIONS\n"
+GMS_ZERO = """ SCF IS UNCONVERGED, TOO MANY ITERATIONS
+ FINAL RHF ENERGY IS        0.0000000000 AFTER   9 ITERATIONS
+"""
+GMS_LOST = " **** THE GEOMETRY SEARCH IS NOT CONVERGED! ****\n"
+NO_END = "no normal termination"
+
+
+@pytest.mark.parametrize(
+    ("program", "text", "problem"),
+    [
+        ("ORCA", SP + ORCA_END, ""),
+        ("ORCA", SP, NO_END),
+        ("ORCA", SP + ORCA_END + SP, NO_END),  # a second job that stopped
+        (
+            "ORCA",
+            SP.rstrip() + " (Wavefunction not fully converged!)\n" + ORCA_END,
+            "SCF not converged",
+        ),
+        ("ORCA", "* SCF NOT CONVERGED AFTER   6 CYCLES *\n" + SP + ORCA_END, "SCF not converged"),
+        (
+            "ORCA",
+            "* SCF NOT CONVERGED AFTER   6 CYCLES *\n"
+            + SP
+            + "SCF CONVERGED AFTER 9 CYCLES\n"
+            + SP
+            + ORCA_END,
+            "",
+        ),
+        (
+            "ORCA",
+            SP + "The optimization did not converge but reached the maximum\n" + ORCA_END,
+            "geometry not converged",
+        ),
+        ("Gaussian", G16 + G16_SCF + G16_END, ""),
+        ("Gaussian", G16 + G16_SCF + " Error termination via Lnk1e in l502.exe\n", NO_END),
+        ("Gaussian", G16 + G16_SCF + G16_END + G16_LINK1, NO_END),
+        ("Gaussian", G16 + G16_SCF + G16_STOPPED, f"geometry not converged, {NO_END}"),
+        ("Gaussian", G16 + G16_SCF + G16_STOPPED + G16 + G16_SCF + G16_END, ""),
+        (
+            "Gaussian",
+            G16 + " >>>>>>>>>> Convergence criterion not met.\n" + G16_SCF + G16_END,
+            "SCF not converged",
+        ),
+        ("GAMESS", GMS_SCF + GMS_END, ""),
+        ("GAMESS", GMS_SCF + " EXECUTION OF GAMESS TERMINATED -ABNORMALLY- AT\n", NO_END),
+        ("GAMESS", GMS_ZERO + GMS_END, "SCF not converged"),
+        ("GAMESS", GMS_SCF + GMS_LOST + GMS_END, "geometry not converged"),
+        ("GAMESS", GMS_SCF + GMS_LOST + GMS + GMS_SCF + GMS_END, ""),
+    ],
+)
+def test_calculations_that_did_not_end_well_are_noted(program, text, problem):
+    assert parsers.problem(program, lines(text)) == problem
+
+
+def test_the_source_carries_the_note(tmp_path):
+    path = tmp_path / "ts.out"
+    path.write_text("* O   R   C   A *\n" + SP, encoding="utf-8")
+    assert parsers.read_energy(str(path)) == (-1.5, f"ORCA E: ts.out [{NO_END}]", NO_END)
+
+
+def test_an_orca_note_before_the_energy_does_not_hide_it():
+    text = (
+        "* O   R   C   A *\n" + SP + "FINAL SINGLE POINT ENERGY (SCF not fully converged!)  -1.25\n"
+    )
+    assert parsers.energies(lines(text))[1] == {"E": -1.25}
+
+
+def test_the_zero_of_an_unconverged_gamess_scf_is_no_energy(tmp_path):
+    for before in ("", GMS_SCF):
+        with pytest.raises(parsers.OutputError, match=r"no energy\. \(SCF not converged\)"):
+            read(tmp_path, gms(0, "NONE", before, GMS_ZERO))
+
+
+def test_file_ids_tell_folders_apart(tmp_path, monkeypatch):
+    one, two = tmp_path / "a" / "opt.out", tmp_path / "b" / "opt.out"
+    assert parsers.file_id(str(one)) != parsers.file_id(str(two))
+    monkeypatch.chdir(tmp_path)
+    assert parsers.file_id(os.path.join("a", "opt.out")) == parsers.file_id(str(one))
 
 
 SIBLINGS = Path(__file__).resolve().parents[2]
