@@ -221,6 +221,33 @@ def test_gaussian_correlated_job_stopped_after_its_scf(tmp_path):
     assert read(tmp_path, text)[1] == "Gaussian E (MP2): job.log"
 
 
+@pytest.mark.parametrize(
+    ("route", "text"),
+    [
+        ("#p CCSD(T)/6-31G(d)", G16_CCSDT),
+        ("#p QCISD(T,E4T)/6-31G(d)", G16_MP2),
+        # The first iteration lists the MP3 and MP4 energies.
+        ("#p CCSD/6-31G(d)", G16_CCSDT.split(" DE(Corr)")[0]),
+        ("#p MP4SDQ/6-31G(d)", G16_MP2),
+        ("#p MP4SDQ/6-31G(d)", G16_MP2.splitlines()[0]),
+    ],
+)
+def test_gaussian_correlated_job_stopped_at_a_lower_method(tmp_path, route, text):
+    with pytest.raises(parsers.OutputError, match="does not have the energy of the correlated"):
+        read(tmp_path, g16(route, text))
+
+
+def test_gaussian_optimization_stopped_inside_a_point_uses_the_point_before(tmp_path):
+    text = G16_CCSDT + G16_TRIPLES + G16_CCSDT
+    value, source = read(tmp_path, g16("#p CCSD(T)/6-31G(d) Opt", text))
+    assert (value, source) == (-76.207842972, "Gaussian E (CCSD(T)): job.log")
+
+
+def test_gaussian_ccsd_options_do_not_ask_for_triples(tmp_path):
+    source = read(tmp_path, g16("#p CCSD(T1Diag)/6-31G(d) Test", G16_CCSDT))[1]
+    assert source == "Gaussian E (CCSD): job.log"
+
+
 G16_COMPOSITE_STEPS = g16(
     "#p CBS-QB3", " SCF Done:  E(RB3LYP) =  -76.4474480000     A.U. after    9 cycles\n"
 ) + g16_step(
@@ -356,6 +383,13 @@ def test_gamess_numerical_gradient_uses_the_search_points():
     ]
     _, values = parsers.energies(lines(gms(0, "CCSD(T)", grid, *points)))
     assert values["E"] == -76.2078
+
+
+def test_gamess_path_with_numerical_gradients_ends_at_its_last_point():
+    path = " SCFTYP=RHF          RUNTYP=IRC          EXETYP=RUN\n     NUMGRD=       T\n"
+    points = gms_cc(-76.00, -76.20) + gms_cc(-76.02, -76.22) + gms_cc(-76.04, -76.24)
+    _, values = parsers.energies(lines(gms(0, "CCSD(T)", path, points)))
+    assert values["E"] == -76.24
 
 
 def test_gamess_scs_mp2_when_it_is_the_jobs_energy(tmp_path):

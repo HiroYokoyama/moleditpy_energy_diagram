@@ -61,11 +61,18 @@ _ROUTE_COMPOSITE = re.compile(
     _KEYWORD + r"((?:RO)?CBS-\w+|G[1-4](?:MP[23]|B3)*|W1(?:U|BD|RO)?)(?![\w-])", re.IGNORECASE
 )
 _ROUTE_CORRELATED = re.compile(
-    _KEYWORD + r"(?:RO|R|U)?(?:(?:EOM)?CCSD|CCD|QCISD|CISD|CID|BD|MP[2-5]|\w*2PLYP\w*"
+    _KEYWORD + r"(?:RO|R|U)?(?:(?:EOM)?CCSD|CCD|QCISD|CISD|CID|BD|MP[2-5](?:S?DT?Q)?|\w*2PLYP\w*"
     r"|DSDPBEP86\w*|PBE0DH\w*|PBEQIDH\w*)(?![A-Z])",
     re.IGNORECASE,
 )
 _ROUTE_CLUSTER = re.compile(r"QCISD|CISD|CCSD|CCD|CID|BD", re.IGNORECASE)
+_ROUTE_TRIPLES = re.compile(
+    _KEYWORD + r"(?:RO|R|U)?(?:CCSD|QCISD|BD)=?\((?:[^()]*,)?\s*TQ?\s*[,)]", re.IGNORECASE
+)
+_ROUTE_ITERATIVE = re.compile(
+    _KEYWORD + r"(?:RO|R|U)?(?:(?:EOM)?CCSD|CCD|QCISD|CISD|CID|BD)(?![A-Z])", re.IGNORECASE
+)
+_ROUTE_BEYOND_MP2 = re.compile(_KEYWORD + r"(?:RO|R|U)?MP[345](?:S?DT?Q)?(?![A-Z])", re.IGNORECASE)
 _ROUTE_MOVES = re.compile(r"\b(?:[fp]?opt|freq|force|irc)\b", re.IGNORECASE)
 # What Gaussian writes itself in the later steps of one job (Opt Freq, G4 ...).
 _ROUTE_GENERATED = re.compile(r"Geom=AllCheck Guess=TCheck SCRF=Check", re.IGNORECASE)
@@ -76,6 +83,8 @@ _GAMESS_MP2 = re.compile(r"^\s*E\((MP2)\)=\s*" + _FLOAT)
 _GAMESS_SCS = re.compile(r"^\s*(SCS-MP2)=\s*" + _FLOAT)
 _GAMESS_CC = re.compile(r"^\s*COUPLED-CLUSTER ENERGY E\(\s*(.+?)\s*\)\s*=\s*" + _FLOAT)
 _GAMESS_NUMERICAL_HESSIAN = re.compile(r"^\s*METHOD=(?:SEMINUM|NUMERIC|FULLNUM)\b")
+# Runs over many structures, where the first energy is not the one of the last structure.
+_GAMESS_PATH = re.compile(r"\bRUNTYP\s*=\s*(?:IRC|DRC|MD|MEX|SURFACE)\b")
 _GAMESS_THERMO = re.compile(r"THERMOCHEMISTRY AT T=")
 _GAMESS_ROW = re.compile(r"^\s*TOTAL\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)")
 
@@ -140,6 +149,15 @@ def _gaussian_route(job: list[str]) -> str:
     return ""
 
 
+def _is_lower_step(name: str, route: str) -> bool:
+    """True for a method that a higher one in the route only builds on."""
+    if _ROUTE_TRIPLES.search(route):
+        return "(T" not in name
+    if _ROUTE_ITERATIVE.search(route):
+        return name.startswith("MP")
+    return name == "MP2" and bool(_ROUTE_BEYOND_MP2.search(route))
+
+
 def _gaussian_energy(job: list[str], route: str) -> tuple[tuple[float, str] | None, str]:
     """((energy, method) of one job step or None, what is missing when it is not there)."""
     scf = method = excited = whole = None
@@ -163,7 +181,8 @@ def _gaussian_energy(job: list[str], route: str) -> tuple[tuple[float, str] | No
                 if name == "Corr":
                     cluster = _ROUTE_CLUSTER.search(route)
                     name = cluster.group().upper() if cluster else "coupled cluster"
-                method = _number(match.group(2)), name
+                if not _is_lower_step(name, route):
+                    method = _number(match.group(2)), name
                 break
     if whole:
         return whole, ""
@@ -251,7 +270,10 @@ def _read_gamess_job(job: list[str]) -> tuple[dict[str, tuple[float, str]], str]
     raman = any(re.search(r"\bRUNTYP\s*=\s*RAMAN\b", line) for line in job)
     # Numerical derivatives run the whole method again at displaced geometries (or in
     # electric fields, for Raman). The first energy is the one of the structure itself.
-    numerical = raman or any(re.search(r"\bNUMGRD\s*=\s*T\b", line) for line in job)
+    numerical = raman or (
+        any(re.search(r"\bNUMGRD\s*=\s*T\b", line) for line in job)
+        and not any(_GAMESS_PATH.search(line) for line in job)
+    )
     energy = None
     first_only, seen, skip, located = numerical, False, False, False
     found: dict[str, tuple[float, str]] = {}
@@ -330,7 +352,7 @@ def read_energy(path: str, quantity: str = QUANTITY_E) -> tuple[float, str]:
         name = os.path.basename(path)
         if missing:
             raise OutputError(
-                f"{name} ({program}) does not have the {missing}. Did the job finish?"
+                f"{name} ({program}) does not have the {missing}, only energies it builds on."
             )
         have = ", ".join(QUANTITIES[k] for k in QUANTITIES if k in found) or "no energy"
         raise OutputError(

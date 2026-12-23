@@ -7,7 +7,7 @@
 - Fixed: *E*, *H* and *G* read from GAMESS MP2 and coupled-cluster output files were built on the Hartree-Fock energy. **Read such files again.**
 - Fixed: GAMESS jobs with a numerical hessian or gradient, and Raman jobs, used the energy of a displaced geometry or of a molecule in an electric field. The differences are usually below 0.1 kcal/mol, but reached 1 kcal/mol for Raman.
 - *H* and *G* from a GAMESS file with several calculations go with the energy of the structure they were calculated for, not with the last energy in the file.
-- A correlated job that stopped before its own energy was printed is refused instead of giving the Hartree-Fock energy.
+- A correlated job that stopped before its own energy was printed is refused instead of giving the Hartree-Fock energy or the one of a lower method (MP2 in a CCSD(T) job).
 - The Source column names the method of the energy, for example `Gaussian E (CCSD(T)): water.log`.
 
 ## [0.3.2] - 2026-12-14
