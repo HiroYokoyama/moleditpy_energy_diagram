@@ -527,21 +527,21 @@ def test_file_ids_tell_folders_apart(tmp_path, monkeypatch):
 SIBLINGS = Path(__file__).resolve().parents[2]
 REAL = [
     (
-        "moleditpy_orca_result_analyzer_plugin/tests/sample_outputs/acetone-opt.out",
+        "moleditpy_orca_result_analyzer_plugin/tests/sample_outputs/basic/acetone-opt.out",
         "ORCA",
         {"E", "H", "G"},
     ),
     (
-        "moleditpy_gaussian_result_analyzer/tests/sample_outputs/benzene_opt_freq.out",
+        "moleditpy_gaussian_result_analyzer/tests/sample_outputs/basic/benzene_opt_freq.out",
         "Gaussian",
         {"E", "H", "G"},
     ),
     (
-        "moleditpy_gamess_result_analyzer/tests/sample_outputs/benzene_opt_hess.out",
+        "moleditpy_gamess_result_analyzer/tests/sample_outputs/basic/benzene_opt_hess.out",
         "GAMESS",
         {"E", "H", "G"},
     ),
-    ("moleditpy_gamess_result_analyzer/tests/sample_outputs/hcn_irc.out", "GAMESS", {"E"}),
+    ("moleditpy_gamess_result_analyzer/tests/sample_outputs/basic/hcn_irc.out", "GAMESS", {"E"}),
 ]
 REAL_LEVELS = [
     ("gaussian", "water_mp2.out", -76.196847634946),
@@ -571,7 +571,7 @@ def test_real_outputs_when_the_analyzers_are_checked_out(relative, program, kind
 
 @pytest.mark.parametrize(("program", "name", "energy"), REAL_LEVELS)
 def test_real_correlated_outputs_when_the_analyzers_are_checked_out(program, name, energy):
-    path = SIBLINGS / f"moleditpy_{program}_result_analyzer/tests/sample_outputs/{name}"
+    path = SIBLINGS / f"moleditpy_{program}_result_analyzer/tests/sample_outputs/basic/{name}"
     if not path.exists():
         pytest.skip(f"{path.name} is not checked out beside this repository")
     _, values = parsers.energies(path.read_text(encoding="utf-8", errors="replace").splitlines())
